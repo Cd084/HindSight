@@ -40,7 +40,7 @@ class ScheduleTests(unittest.TestCase):
         text = _summary("6 December 2026", [Pick(it, "Fits the sci-fi in your watch history.")],
                         "watch", refresh="every Sunday")
         self.assertIn("replaced with fresh picks every Sunday.", text)
-        self.assertNotIn("every night", text)
+        self.assertNotIn("every night", text.lower())
 
 
 class SettingsApiTests(unittest.TestCase):

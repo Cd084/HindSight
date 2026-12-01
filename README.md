@@ -118,7 +118,7 @@ the user, followed by the picks and their reasons.
 ## Choosing a model
 
 These results come from one real user's history with the same prompts for every model
-(December 2026, 2× Tesla P40). Times are for both lists, so total nightly time is
+(December 2026, 2× Tesla P40). Times are for both lists, so a full run takes
 roughly this × the number of active users.
 
 | Model | Time / user | Verdict |

@@ -158,13 +158,13 @@ class Engine:
 
 ABOUT = {
     "watch": (
-        "HindSight is an AI recommender run on this Plex server. Every night it picks titles from this "
+        "HindSight is an AI recommender run on this Plex server. It picks titles from this "
         "server's library that you haven't watched yet, based on your watch history here, including what "
         "you watched to the end, what you stopped early and what you skipped. This playlist is private to "
         "you and is replaced with fresh picks {refresh}."
     ),
     "listen": (
-        "HindSight is an AI recommender run on this Plex server. Every night it picks music and audiobooks "
+        "HindSight is an AI recommender run on this Plex server. It picks music and audiobooks "
         "from this server's library that you haven't heard yet, based on your listening history here, "
         "including what you played through and what you skipped. This playlist is private to you and is "
         "replaced with fresh picks {refresh}."
