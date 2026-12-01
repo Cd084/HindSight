@@ -88,8 +88,11 @@ class TasteTests(unittest.TestCase):
         self.assertNotIn("episode", text)
         self.assertIn("1. Cool Cat — More Cool Cat: Smooth like Cool Cat.", text)
         self.assertIn("based on your listening history", text)
+        self.assertIn("Tip: rate albums, artists and songs", text)
+        about = text.split("Tip:")[0].lower()  # the tip may say "liked"; the rest must not
         for word in ("enjoy", "loved", "liked", "favourite"):
-            self.assertNotIn(word, text.lower())
+            self.assertNotIn(word, about)
+            self.assertNotIn(word, text.split("Your picks")[1].lower())
 
     def test_reasons_never_claim_feelings(self):
         from hindsight.llm import neutral
@@ -97,6 +100,68 @@ class TasteTests(unittest.TestCase):
                          "Since you watched Arrival, try this.")
         self.assertEqual(neutral("You'll enjoy this one.", "listen"), "Picked based on your listening history.")
         self.assertEqual(neutral("Like Shooter, a tense thriller.", "watch"), "Like Shooter, a tense thriller.")
+
+
+class SelfCitationTests(unittest.TestCase):
+    def test_cites_itself(self):
+        from hindsight.llm import cites_itself as c
+        self.assertTrue(c("Since you watched Logan, this gritty drama matches.", "Logan"))
+        self.assertTrue(c("Since you watched Master and Commander, this fits.",
+                          "Master and Commander: The Far Side of the World"))
+        self.assertFalse(c("Since you loved The Dark Knight, this is the conclusion.", "The Dark Knight Rises"))
+        self.assertFalse(c("Since you watched Alien, try this new chapter.", "Alien: Romulus"))
+        self.assertFalse(c("Since you watched Top Gun: Maverick, Logan brings grit.", "Logan"))
+
+
+class RatingTests(unittest.TestCase):
+    def setUp(self):
+        self.items = {
+            "m1": Item("m1", "movie", "Rated Five Stars", genres=["Western"], people=["Dir W"],
+                       user_rating=10, rated_at=int(NOW - 30 * DAY)),
+            "m2": Item("m2", "movie", "Rated One Star", genres=["Musical"], user_rating=2,
+                       rated_at=int(NOW - 30 * DAY)),
+            "m3": Item("m3", "movie", "Stopped But Rated High", genres=["Western"], user_rating=9,
+                       review="Slow start but a great ending."),
+            "a1": Item("a1", "album", "Unplayed Album", genres=["Blues"], parent="Rated Artist",
+                       parent_key="ar9", parent_rating=10),
+            "c1": Item("c1", "movie", "New Western", genres=["Western"], people=["Dir W"], rating=6),
+            "c2": Item("c2", "movie", "New Musical", genres=["Musical"], rating=9),
+            "c3": Item("c3", "album", "Another by Rated Artist", genres=["Blues"], parent="Rated Artist",
+                       parent_key="ar9"),
+            "c4": Item("c4", "album", "Someone Else", genres=["Blues"], parent="Other", parent_key="ar8",
+                       rating=9),
+        }
+        # m3 was abandoned at 10% long ago, but its rating should win.
+        self.plays = [play("movie", "m3", "m3", 10, 100)]
+
+    def test_ratings_beat_completion(self):
+        prof = build_profile(self.plays, self.items, VIDEO_KINDS)
+        self.assertFalse(any("Stopped But Rated High" in g for g in prof.gave_up))
+        self.assertTrue(any("Stopped But Rated High [movie, 4.5/5]" in r for r in prof.rated_high))
+        self.assertTrue(any("Rated Five Stars [movie, 5/5]" in r for r in prof.rated_high))  # never played
+        self.assertTrue(any("Rated One Star [movie, 1/5]" in r for r in prof.rated_low))
+        self.assertGreater(prof.genres["Western"], 0)
+        self.assertLess(prof.genres["Musical"], 0)
+        self.assertIn("rated five stars", prof.liked)
+        self.assertTrue(any("Slow start but a great ending." in r for r in prof.reviews))
+
+    def test_shortlist_follows_ratings(self):
+        items = list(self.items.values())
+        for it in items:
+            it.seen = not it.key.startswith("c")
+        vprof = build_profile(self.plays, self.items, VIDEO_KINDS)
+        self.assertEqual(shortlist(vprof, items, {"movie": 1}, "s")[0].key, "c1")  # beats the 9/10 musical
+        aprof = build_profile([], self.items, AUDIO_KINDS)
+        self.assertTrue(any("Rated Artist [artist, 5/5]" in r for r in aprof.rated_high))
+        self.assertEqual(shortlist(aprof, items, {"album": 1}, "s")[0].key, "c3")
+
+    def test_feelings_allowed_only_for_rated_titles(self):
+        from hindsight.llm import neutral
+        liked = build_profile(self.plays, self.items, VIDEO_KINDS).liked
+        self.assertEqual(neutral("Since you loved Rated Five Stars, try this western.", "watch", liked),
+                         "Since you loved Rated Five Stars, try this western.")
+        self.assertEqual(neutral("Since you loved Some Other Film, try this.", "watch", liked),
+                         "Since you watched Some Other Film, try this.")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # HindSight
 
 Private, AI-picked playlists for everyone on your Plex server, based on what each
-person has actually watched and listened to.
+person has actually watched and listened to, and on what they've rated and reviewed.
 
 On a schedule (nightly by default, or weekly, or chosen days) HindSight reads each user's history from **Tautulli**, works out their
 taste, shortlists unseen things from **your library**, and asks a **local LLM**
@@ -14,9 +14,10 @@ their own Plex / Plexamp apps:
 | **HindSight Recommendations: Listen** | Albums (their best-known tracks) and audiobooks (first chapter) |
 
 The playlist description lists every pick with a one-line reason
-("Since you watched *Arrival*…"). Reasons only ever refer to what someone
-watched or listened to. HindSight can't know whether they *liked* it, so it never
-claims they did.
+("Since you watched *Arrival*…"). Watching something to the end doesn't mean
+someone liked it, so reasons only say what they watched or listened to. The exception
+is titles the user **rated** highly themselves ("Since you loved *Arrival*…"). Every
+description also tells users that rating things in Plex improves their picks.
 
 ## Privacy
 
@@ -25,8 +26,9 @@ claims they did.
 - What a user can be recommended is what *they* can see: Plex applies their library
   shares and any managed-user rating restrictions itself.
 - The admin page shows only run status and counts, never anyone's picks.
-- Nothing leaves your network: history, library and prompts go only to your own
-  Plex, Tautulli and Ollama.
+- Nothing new leaves your network. History, library and prompts go only to your own
+  Plex, Tautulli and Ollama. Ratings and reviews are *read* from plex.tv, where Plex
+  already keeps them, and each user's are used only for their own lists.
 
 ## Who gets lists
 
@@ -105,9 +107,24 @@ python -m hindsight run --user me --dry-run   # print picks instead (test on you
    
    Things played through add weight to their genres, people and artists. Things
    given up on count *against* them.
-3. **Shortlist**: unseen library items scored on that profile (at most 2 albums per
+3. **Ratings and reviews beat guesses.** A user's own star rating overrides anything
+   inferred from completion. 4–5 stars counts strongly for similar things, and 1–2 stars
+   counts against them. A rated title counts even if it was never played here.
+   Sources:
+   - **Star ratings** come from the server, per user, read with that user's own token.
+     This works for everyone, including private ratings, for movies, shows, episodes
+     (folded into their show), albums, songs (folded into their album), artists and
+     audiobooks.
+   - **Reviews** come from plex.tv. The owner's own are read, and so are friends'
+     reviews that they share with friends. A friend's *private* review can't be read
+     by anyone else. Managed Home users have no plex.tv profile, so they have no
+     reviews, but their star ratings still count.
+   
+   The LLM sees what they rated highly, what they rated low, and their reviews in
+   their own words.
+4. **Shortlist**: unseen library items scored on that profile (at most 2 albums per
    artist), plus a few highly rated wildcards. About 75 video and 70 audio candidates.
-4. **LLM** picks the final list from the shortlist. It's told what they played most, what
+5. **LLM** picks the final list from the shortlist. It's told what they played most, what
    they gave up on and which artists they skip. It keeps the right movie/show and
    music/audiobook mix and writes the reasons. If the LLM is down, the top of the
    shortlist is used instead, so lists still refresh.

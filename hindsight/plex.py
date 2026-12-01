@@ -43,6 +43,7 @@ class PlexUser:
     name: str
     token: str  # server access token for this user
     owner: bool = False
+    uuid: str = ""  # plex.tv uuid, to match their ratings and reviews on plex.tv
 
 
 @dataclass
@@ -62,6 +63,11 @@ class Item:
     added_at: int = 0
     seen: bool = False  # this user has watched/started/played it
     size: int = 0  # episodes in a show
+    guid: str = ""  # plex://movie/... (matches plex.tv ratings and reviews)
+    user_rating: float = 0.0  # this user's own rating, 1-10 (2 per star); 0 = not rated
+    rated_at: int = 0
+    parent_rating: float = 0.0  # their rating of the artist/author
+    review: str = ""  # their own review text, if they wrote one
 
 
 class Plex:
@@ -105,7 +111,8 @@ class Plex:
         me.raise_for_status()
         mj = me.json()
         users = [PlexUser(int(mj["id"]), mj.get("username") or mj.get("title") or "owner",
-                          self.admin_token, owner=True)]
+                          self.admin_token, owner=True, uuid=mj.get("uuid", ""))]
+        uuids: dict[int, str] = {}
 
         # Managed Home users have no username in shared_servers; take their names
         # from the Home user list.
@@ -113,10 +120,23 @@ class Plex:
         try:
             h = self.http.get(f"{PLEX_TV}/api/v2/home/users", headers=_headers(self.admin_token))
             if h.status_code == 200:
-                home_names = {int(u["id"]): u.get("title") or u.get("username") or ""
-                              for u in h.json().get("users", [])}
+                for u in h.json().get("users", []):
+                    home_names[int(u["id"])] = u.get("title") or u.get("username") or ""
+                    uuids[int(u["id"])] = u.get("uuid", "")
         except httpx.HTTPError as e:
             log.warning("Could not list Plex Home users: %s", e)
+
+        # Friends' uuids aren't listed directly, but their avatar URLs contain them.
+        try:
+            f = self.http.get(f"{PLEX_TV}/api/users", headers={**_headers(self.admin_token),
+                                                             "Accept": "application/xml"})
+            if f.status_code == 200:
+                for el in ET.fromstring(f.text).iter("User"):
+                    m = re.search(r"/users/([0-9a-f]+)/avatar", el.get("thumb", ""))
+                    if el.get("id") and m:
+                        uuids.setdefault(int(el.get("id")), m.group(1))
+        except (httpx.HTTPError, ET.ParseError) as e:
+            log.warning("Could not list Plex friends: %s", e)
 
         r = self.http.get(f"{PLEX_TV}/api/servers/{self.machine_id}/shared_servers",
                           headers={**_headers(self.admin_token), "Accept": "application/xml"})
@@ -126,7 +146,7 @@ class Plex:
             if not uid or not tok or int(uid) == users[0].id:
                 continue
             name = el.get("username") or home_names.get(int(uid)) or f"user {uid}"
-            users.append(PlexUser(int(uid), name, tok))
+            users.append(PlexUser(int(uid), name, tok, uuid=uuids.get(int(uid), "")))
         return users
 
     # ---- library, as one user sees it -----------------------------------
@@ -148,12 +168,16 @@ class Plex:
                     items.append(_video_item(m, "movie", seen=int(m.get("viewCount", 0)) > 0
                                              or int(m.get("viewOffset", 0)) > 0))
             elif kind == "show" and want_video:
+                shows: dict[str, Item] = {}
                 for m in self._all(f"/library/sections/{key}/all", token, type=2):
                     if int(m.get("leafCount", 0)) == 0:
                         continue
                     it = _video_item(m, "show", seen=int(m.get("viewedLeafCount", 0)) > 0)
                     it.size = int(m.get("leafCount", 0))
+                    shows[it.key] = it
                     items.append(it)
+                # Rated episodes count for their show, unless the show itself is rated.
+                _fold_ratings(self._rated(key, token, 4), shows, "grandparentRatingKey")
             elif kind == "artist":
                 book = "book" in s.get("title", "").lower() or s.get("agent") != "tv.plex.agents.music"
                 if (book and not want_books) or (not book and not want_music):
@@ -163,8 +187,9 @@ class Plex:
                     for t in self._all(f"/library/sections/{key}/all", token, type=10):
                         pk = str(t.get("parentRatingKey", ""))
                         chapters[pk] = chapters.get(pk, 0) + 1
+                albums: dict[str, Item] = {}
                 for m in self._all(f"/library/sections/{key}/all", token, type=9):
-                    items.append(Item(
+                    albums[str(m["ratingKey"])] = Item(
                         key=str(m["ratingKey"]), kind="book" if book else "album",
                         title=m.get("title", ""), year=m.get("year"),
                         genres=_tags(m, "Genre") + _tags(m, "Style"),
@@ -175,8 +200,25 @@ class Plex:
                         added_at=int(m.get("addedAt", 0)),
                         seen=int(m.get("viewedLeafCount", 0)) > 0 or int(m.get("viewCount", 0)) > 0,
                         size=chapters.get(str(m["ratingKey"]), 0),
-                    ))
+                        guid=m.get("guid", ""),
+                        user_rating=float(m.get("userRating") or 0),
+                        rated_at=int(m.get("lastRatedAt") or 0),
+                    )
+                items.extend(albums.values())
+                # Rated songs count for their album; a rated artist/author colours all their albums.
+                _fold_ratings(self._rated(key, token, 10), albums, "parentRatingKey")
+                artist = {str(a["ratingKey"]): float(a["userRating"]) for a in self._rated(key, token, 8)}
+                for al in albums.values():
+                    al.parent_rating = artist.get(al.parent_key, 0.0)
         return items
+
+    def _rated(self, section: str, token: str, ptype: int) -> list[dict]:
+        """Items of one type this user has rated (Plex's userRating, 1-10)."""
+        try:
+            return self._all(f"/library/sections/{section}/all", token, type=ptype, **{"userRating>": 0})
+        except httpx.HTTPError as e:
+            log.warning("Could not read ratings (type %s): %s", ptype, e)
+            return []
 
     # ---- turning picks into playable items -------------------------------
 
@@ -236,6 +278,18 @@ def _short(text: str, n: int = 160) -> str:
     return text if len(text) <= n else text[: n - 1].rsplit(" ", 1)[0] + "…"
 
 
+def _fold_ratings(rows: list[dict], parents: dict[str, Item], parent_field: str) -> None:
+    """Averages ratings of episodes/songs into their show/album when it has none of its own."""
+    by_parent: dict[str, list[dict]] = {}
+    for r in rows:
+        by_parent.setdefault(str(r.get(parent_field, "")), []).append(r)
+    for key, rs in by_parent.items():
+        it = parents.get(key)
+        if it and not it.user_rating:
+            it.user_rating = round(sum(float(r["userRating"]) for r in rs) / len(rs), 1)
+            it.rated_at = max(int(r.get("lastRatedAt") or 0) for r in rs)
+
+
 def _video_item(m: dict, kind: str, seen: bool) -> Item:
     return Item(
         key=str(m["ratingKey"]), kind=kind, title=m.get("title", ""), year=m.get("year"),
@@ -245,4 +299,7 @@ def _video_item(m: dict, kind: str, seen: bool) -> Item:
         rating=float(m.get("audienceRating") or m.get("rating") or 0),
         added_at=int(m.get("addedAt", 0)),
         seen=seen,
+        guid=m.get("guid", ""),
+        user_rating=float(m.get("userRating") or 0),
+        rated_at=int(m.get("lastRatedAt") or 0),
     )

@@ -25,6 +25,7 @@ SKIP_PCT = 30  # song skipped, or a movie/episode barely started
 STILL_GOING_DAYS = 14  # a movie started this recently may just be paused
 DROPPED_SHOW_DAYS = 30  # no episodes for this long after only a couple = dropped
 NEGATIVE = 0.7  # how hard giving up on something counts against similar things
+RATING_HALF_LIFE_DAYS = 365  # a rating is deliberate, so it fades slower than a play
 
 
 @dataclass
@@ -38,6 +39,10 @@ class Profile:
     gave_up: list[str] = field(default_factory=list)  # abandoned movies/shows/books, skipped albums
     skipped_artists: list[str] = field(default_factory=list)
     played: set[str] = field(default_factory=set)  # normalised titles already played
+    rated_high: list[str] = field(default_factory=list)  # 4-5 stars: they told us they liked these
+    rated_low: list[str] = field(default_factory=list)  # 1-2 stars
+    reviews: list[str] = field(default_factory=list)  # their own words
+    liked: set[str] = field(default_factory=set)  # normalised titles/names rated 4+ stars
 
     def top(self, counter: Counter, n: int) -> list[str]:
         return [k for k, v in counter.most_common() if v > 0][:n]
@@ -53,7 +58,33 @@ class _Title:
 
     @property
     def last(self) -> int:
-        return max(p.when for p in self.plays)
+        when = [p.when for p in self.plays]
+        if self.item and self.item.rated_at:
+            when.append(self.item.rated_at)
+        return max(when or [0])
+
+
+def stars(rating: float) -> str:
+    """Plex's 1-10 as stars, e.g. 9 -> '4.5/5'."""
+    s = rating / 2
+    return f"{s:g}/5"
+
+
+def _rating_weight(rating: float) -> float:
+    """1-10 (2 per star) -> signed weight; 5-star picks count most, 1-star strongly against."""
+    if rating >= 9:
+        return 2.5
+    if rating >= 8:
+        return 2.0
+    if rating >= 7:
+        return 1.2
+    if rating >= 6:
+        return 0.6
+    if rating >= 5:
+        return 0.1  # 2.5 stars: lukewarm
+    if rating >= 4:
+        return -0.6
+    return -1.2
 
 
 def _decay(when: float, now: float) -> float:
@@ -61,7 +92,14 @@ def _decay(when: float, now: float) -> float:
 
 
 def _verdict(t: _Title, now: float) -> tuple[float, str]:
-    """Signed weight for this title (+ enjoyed, - gave up) and a short note for the LLM."""
+    """Signed weight for this title (+ enjoyed, - gave up) and a short note for the LLM.
+    Their own rating, when there is one, beats anything guessed from how far they got."""
+    if t.item and t.item.user_rating:
+        r = t.item.user_rating
+        when = t.last or now  # undated ratings count as current
+        d = 0.5 ** (max(0.0, (now - when) / 86400) / RATING_HALF_LIFE_DAYS)
+        note = f"rated {stars(r)}" + (", played" if t.plays else "")
+        return _rating_weight(r) * d, note
     d = _decay(t.last, now)
     idle_days = (now - t.last) / 86400
     if t.kind == "movie":
@@ -119,6 +157,11 @@ def build_profile(plays: list[Play], catalog: dict[str, Item], domain: tuple[str
             title = item.title if item else p.title
         t = titles.setdefault(p.key or title, _Title(kind, title, item))
         t.plays.append(p)
+    # Rated but never played here (watched elsewhere, or rated from memory) still counts.
+    for key, item in catalog.items():
+        if item.user_rating and item.kind in domain and key not in titles:
+            title = f"{item.parent} — {item.title}" if item.kind in AUDIO_KINDS else item.title
+            titles[key] = _Title(item.kind, title, item)
 
     enjoyed: Counter = Counter()
     artist_listen: Counter = Counter()
@@ -127,11 +170,21 @@ def build_profile(plays: list[Play], catalog: dict[str, Item], domain: tuple[str
     for t in titles.values():  # dict keeps first-seen (newest) order
         w, note = _verdict(t, now)
         prof.played.add(norm_title(t.item.title if t.item else t.title))
-        if len(prof.recent) < 30:
+        if t.plays and len(prof.recent) < 30:
             prof.recent.append(f"{t.title} [{t.kind}: {note}]")
+        if t.item and t.item.user_rating:
+            r = t.item.user_rating
+            if r >= 8:
+                prof.rated_high.append(f"{t.title} [{t.kind}, {stars(r)}]")
+                prof.liked.add(norm_title(t.item.title))
+            elif r <= 4:
+                prof.rated_low.append(f"{t.title} [{t.kind}, {stars(r)}]")
+        if t.item and t.item.review and len(prof.reviews) < 12:
+            rated = f", {stars(t.item.user_rating)}" if t.item.user_rating else ""
+            prof.reviews.append(f'{t.title} [{t.kind}{rated}]: "{t.item.review[:300]}"')
         if w > 0:
             enjoyed[t.title] += w
-        elif w < 0 and len(prof.gave_up) < 20:
+        elif w < 0 and len(prof.gave_up) < 20 and not (t.item and t.item.user_rating):
             prof.gave_up.append(f"{t.title} [{t.kind}: {note}]")
         if t.kind == "album":
             for p in t.plays:
@@ -151,6 +204,20 @@ def build_profile(plays: list[Play], catalog: dict[str, Item], domain: tuple[str
                 prof.people[person] += w
         if t.item.parent_key:
             prof.parents[t.item.parent_key] += w
+
+    # Artists/authors they rated themselves, whether or not they've played them here.
+    rated_parents: dict[str, Item] = {}
+    for item in catalog.values():
+        if item.parent_rating and item.kind in domain and item.parent_key:
+            rated_parents.setdefault(item.parent_key, item)
+    for key, item in rated_parents.items():
+        prof.parents[key] = _rating_weight(item.parent_rating) * 2
+        label = "author" if item.kind == "book" else "artist"
+        if item.parent_rating >= 8:
+            prof.rated_high.append(f"{item.parent} [{label}, {stars(item.parent_rating)}]")
+            prof.liked.add(norm_title(item.parent))
+        elif item.parent_rating <= 4:
+            prof.rated_low.append(f"{item.parent} [{label}, {stars(item.parent_rating)}]")
 
     for a, skips in artist_skip.items():  # artists they keep skipping, across albums
         if skips >= 5 and artist_listen[a] < 0.3 * (skips + artist_listen[a]):

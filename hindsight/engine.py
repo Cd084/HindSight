@@ -7,8 +7,9 @@ import logging
 import time
 from dataclasses import dataclass, field
 
+from . import community
 from .config import Config
-from .llm import Ollama, build_prompt
+from .llm import Ollama, build_prompt, cites_itself
 from .plex import Item, Plex, PlexUser
 from .taste import AUDIO_KINDS, VIDEO_KINDS, Profile, build_profile, shortlist
 from .tautulli import Tautulli
@@ -41,6 +42,13 @@ class Engine:
         self.plex = Plex(cfg.plex_url, cfg.plex_token)
         self.tautulli = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key)
         self.llm = Ollama(cfg.ollama_url, cfg.ollama_model, cfg.llm_timeout)
+        self._opinions: dict | None = None
+
+    def opinions(self) -> dict:
+        """Ratings/reviews kept on plex.tv, read once per run: {uuid: {guid: Opinion}}."""
+        if self._opinions is None:
+            self._opinions = community.opinions(self.cfg.plex_token)
+        return self._opinions
 
     def users(self) -> list[PlexUser]:
         users = self.plex.users()
@@ -68,6 +76,17 @@ class Engine:
         for p in plays:  # Plex's own album/book play counts are unreliable; history isn't
             if p.key in catalog:
                 catalog[p.key].seen = True
+        # Reviews (and any ratings only plex.tv has) for this user, matched by guid.
+        mine = self.opinions().get(user.uuid, {}) if user.uuid else {}
+        if mine:
+            for it in items:
+                o = mine.get(it.guid) if it.guid else None
+                if o:
+                    it.user_rating = it.user_rating or float(o.stars)
+                    it.review = o.review
+        for it in items:  # anything they've rated, they already know
+            if it.user_rating:
+                it.seen = True
         seed = f"{user.id}-{dt.date.today().isoformat()}"
         res = UserResult("ok")
 
@@ -103,14 +122,16 @@ class Engine:
         picks: list[Pick] = []
         try:
             prompt = build_prompt(user.name, domain, prof, ids, min(n, len(ids)))
-            for cid, reason in self.llm.choose(prompt, set(ids), n, domain):
-                picks.append(Pick(ids[cid], reason))
+            for cid, reason in self.llm.choose(prompt, set(ids), n, domain, prof.liked):
+                it = ids[cid]
+                if cites_itself(reason, it.title):
+                    reason = _plain_reason(it, prof, domain)
+                picks.append(Pick(it, reason))
         except Exception as e:
             log.warning("%s: LLM failed for %s list, using taste scores only: %s", user.name, domain, e)
         # Top up if the LLM fell short (or is down): take each kind's best-ranked
         # items, sharing the slots in proportion to how much of each kind they play.
         have = {p.item.key for p in picks}
-        top_genres = prof.top(prof.genres, 3)
         queues = {k: [it for it in cands if it.kind == k and it.key not in have] for k in limits}
         total = sum(prof.kinds[k] for k in limits) or 1
         credit = {k: 0.0 for k in limits}
@@ -120,11 +141,7 @@ class Engine:
             k = max((k for k in queues if queues[k]), key=lambda k: credit[k])
             credit[k] -= 1
             it = queues[k].pop(0)
-            shared = [g for g in it.genres if g in top_genres]
-            hist = "watch history" if domain == "watch" else "listening history"
-            why = (f"Fits the {' and '.join(shared[:2])} in your {hist}." if shared
-                   else f"Picked based on your {hist}.")
-            picks.append(Pick(it, why, by_ai=False))
+            picks.append(Pick(it, _plain_reason(it, prof, domain), by_ai=False))
         return picks
 
     def _write(self, user: PlexUser, res: UserResult) -> None:
@@ -159,17 +176,34 @@ class Engine:
 ABOUT = {
     "watch": (
         "HindSight is an AI recommender run on this Plex server. It picks titles from this "
-        "server's library that you haven't watched yet, based on your watch history here, including what "
-        "you watched to the end, what you stopped early and what you skipped. This playlist is private to "
-        "you and is replaced with fresh picks {refresh}."
+        "server's library that you haven't watched yet, based on your watch history here (what you "
+        "watched to the end, what you stopped early and what you skipped) and on any ratings and "
+        "reviews you've given in Plex. This playlist is private to you and is replaced with fresh "
+        "picks {refresh}."
     ),
     "listen": (
         "HindSight is an AI recommender run on this Plex server. It picks music and audiobooks "
-        "from this server's library that you haven't heard yet, based on your listening history here, "
-        "including what you played through and what you skipped. This playlist is private to you and is "
-        "replaced with fresh picks {refresh}."
+        "from this server's library that you haven't heard yet, based on your listening history here "
+        "(what you played through and what you skipped) and on any ratings you've given in Plex or "
+        "Plexamp. This playlist is private to you and is replaced with fresh picks {refresh}."
     ),
 }
+
+TIP = {
+    "watch": ("Tip: rate the movies and shows you watch (the stars on any title in Plex, and a review "
+              "if you like). Ratings are the best way to improve these picks: HindSight then knows what "
+              "you actually liked, not just what you watched."),
+    "listen": ("Tip: rate albums, artists and songs (the stars in Plex or Plexamp), and audiobooks too. "
+               "Ratings are the best way to improve these picks: HindSight then knows what you actually "
+               "liked, not just what you played."),
+}
+
+
+def _plain_reason(it: Item, prof: Profile, domain: str) -> str:
+    """A reason built from the genres it shares with their history (no AI)."""
+    shared = [g for g in it.genres if g in prof.top(prof.genres, 3)]
+    hist = "watch history" if domain == "watch" else "listening history"
+    return f"Fits the {' and '.join(shared[:2])} in your {hist}." if shared else f"Picked based on your {hist}."
 
 
 def _summary(today: str, picks: list[Pick], domain: str, tracks_per_album: int = 3,
@@ -184,7 +218,7 @@ def _summary(today: str, picks: list[Pick], domain: str, tracks_per_album: int =
                    "open the album to hear the rest.")
     if "book" in kinds:
         how.append("Audiobooks are added as their first chapter; open the book to keep listening.")
-    lines = [ABOUT[domain].format(refresh=refresh), *how, "", f"Your picks, updated {today}:"]
+    lines = [ABOUT[domain].format(refresh=refresh), *how, TIP[domain], "", f"Your picks, updated {today}:"]
     for i, p in enumerate(picks, 1):
         title = f"{p.item.parent} — {p.item.title}" if p.item.parent else p.item.title
         lines.append(f"{i}. {title}: {p.reason}")
