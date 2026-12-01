@@ -11,7 +11,8 @@ services:
       TAUTULLI_API_KEY: ${TAUTULLI_API_KEY}
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:9b}
-      RUN_AT: ${RUN_AT:-03:00}              # local time each night; empty = manual only
+      RUN_AT: ${RUN_AT:-03:00}              # local time; empty = manual only
+      RUN_DAYS: ${RUN_DAYS:-daily}          # daily, weekdays, weekends, sun, mon,thu ...
       TZ: ${TZ:-UTC}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}   # protects the admin page (any username)
       EXCLUDE_USERS: ${EXCLUDE_USERS:-}     # comma-separated names to never touch

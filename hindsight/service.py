@@ -6,6 +6,7 @@ recommendations stay in their own private playlists.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import logging
@@ -15,6 +16,7 @@ import time
 
 from .config import Config
 from .engine import Engine
+from .schedule import describe, next_run, parse_days, parse_time
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +48,34 @@ class Runner:
         self.state = State(os.path.join(cfg.data_dir, "state.json"))
         self.busy = threading.Lock()
         self.current = ""  # name of the user being processed
+        self.settings_changed = threading.Event()
+
+    # ---- settings: saved from the admin page, env vars are the defaults ----
+
+    def settings(self) -> dict:
+        saved = self.state.data.get("settings", {})
+        return {
+            "run_at": saved.get("run_at", self.cfg.run_at),
+            "run_days": saved.get("run_days", self.cfg.run_days),
+            "model": saved.get("model", self.cfg.ollama_model),
+        }
+
+    def save_settings(self, run_at: str, run_days: str, model: str) -> dict:
+        parse_time(run_at)  # raise ValueError if invalid
+        parse_days(run_days)
+        if not model.strip():
+            raise ValueError("Choose a model")
+        self.state.data["settings"] = {"run_at": run_at.strip(), "run_days": run_days.strip(),
+                                       "model": model.strip()}
+        self.state.save()
+        self.settings_changed.set()
+        return self.settings()
+
+    def run_config(self) -> Config:
+        """The env config with the admin page's model and schedule wording applied."""
+        st = self.settings()
+        return dataclasses.replace(self.cfg, ollama_model=st["model"],
+                                   refresh_text=describe(st["run_at"], st["run_days"]))
 
     def enabled(self, uid: int, name: str) -> bool:
         return str(uid) not in self.state.data["disabled"] and name.lower() not in self.cfg.exclude_users
@@ -76,7 +106,8 @@ class Runner:
     def _run(self, only: int | None) -> None:
         t0 = time.time()
         try:
-            engine = Engine(self.cfg)
+            engine = Engine(self.run_config())
+            log.info("Run started with model %s", engine.cfg.ollama_model)
             users = self.refresh_users(engine)
             counts = {"ok": 0, "inactive": 0, "error": 0, "skipped": 0}
             for u in users:
@@ -111,19 +142,26 @@ class Runner:
             self.busy.release()
 
     def schedule_forever(self) -> None:
-        if not self.cfg.run_at:
-            return
-        hh, mm = (int(x) for x in self.cfg.run_at.split(":"))
+        """Starts runs on the saved schedule; picks up changes within 30 seconds."""
 
         def loop():
             while True:
-                now = dt.datetime.now()
-                nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-                if nxt <= now:
-                    nxt += dt.timedelta(days=1)
-                self.state.data["next_run"] = int(nxt.timestamp())
-                time.sleep((nxt - now).total_seconds())
-                if not self.start():
-                    log.info("Scheduled run skipped: a run is already going")
+                st = self.settings()
+                try:
+                    nxt = next_run(dt.datetime.now(), st["run_at"], st["run_days"])
+                except ValueError as e:
+                    log.error("Bad schedule %s: %s", st, e)
+                    nxt = None
+                self.state.data["next_run"] = int(nxt.timestamp()) if nxt else None
+                self.settings_changed.clear()
+                while True:
+                    wait = 30 if nxt is None else min(30, (nxt - dt.datetime.now()).total_seconds())
+                    if nxt is not None and wait <= 0:
+                        if not self.start():
+                            log.info("Scheduled run skipped: a run is already going")
+                        time.sleep(61)  # don't fire twice in the same minute
+                        break
+                    if self.settings_changed.wait(wait):
+                        break
 
         threading.Thread(target=loop, daemon=True).start()

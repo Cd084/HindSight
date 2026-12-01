@@ -38,6 +38,8 @@ class Config:
     active_days: int = field(default_factory=lambda: int(_env("ACTIVE_DAYS", "60")))
     history_length: int = field(default_factory=lambda: int(_env("HISTORY_LENGTH", "1000")))
     run_at: str = field(default_factory=lambda: _env("RUN_AT", "03:00"))  # local time, "" = no schedule
+    run_days: str = field(default_factory=lambda: _env("RUN_DAYS", "daily"))  # daily | weekdays | sun | mon,thu
+    refresh_text: str = "every night"  # how often lists change, in words for users (set by the runner)
     exclude_users: set[str] = field(
         default_factory=lambda: {u.strip().lower() for u in _env("EXCLUDE_USERS").split(",") if u.strip()}
     )

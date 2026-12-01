@@ -8,10 +8,12 @@ import logging
 import threading
 import time
 
+import httpx
 from flask import Flask, Response, jsonify, render_template, request
 
 from . import __version__
 from .config import Config
+from .schedule import DAYS, describe
 from .service import Runner
 
 log = logging.getLogger(__name__)
@@ -49,13 +51,38 @@ def create_app(cfg: Config) -> Flask:
         users.sort(key=lambda u: (not u.get("owner"), order.get(u.get("status"), 4), u.get("name", "").lower()))
         return jsonify(running=runner.busy.locked(), current=runner.current, now=int(time.time()),
                        last_run=d.get("last_run"), next_run=d.get("next_run"), users=users,
-                       missing=cfg.missing(), model=cfg.ollama_model)
+                       missing=cfg.missing(), model=runner.settings()["model"])
 
     @app.post("/api/run")
     def run():
         uid = request.json.get("user_id") if request.is_json else None
         started = runner.start(int(uid) if uid is not None else None)
         return jsonify(started=started), (202 if started else 409)
+
+    @app.get("/api/settings")
+    def get_settings():
+        st = runner.settings()
+        models: list[str] = []
+        try:  # the models Ollama has, for the dropdown
+            r = httpx.get(f"{cfg.ollama_url}/api/tags", timeout=5)
+            models = sorted(m["name"] for m in r.json().get("models", []))
+        except Exception as e:
+            log.info("Could not list Ollama models: %s", e)
+        try:
+            words = describe(st["run_at"], st["run_days"])
+        except ValueError:
+            words = ""
+        return jsonify(**st, describe=words, models=models, days=DAYS)
+
+    @app.post("/api/settings")
+    def post_settings():
+        body = request.get_json(silent=True) or {}
+        try:
+            st = runner.save_settings(str(body.get("run_at", "")), str(body.get("run_days", "")),
+                                      str(body.get("model", "")))
+        except ValueError as e:
+            return jsonify(error=str(e)), 400
+        return jsonify(**st, describe=describe(st["run_at"], st["run_days"]))
 
     @app.post("/api/users/<int:uid>/enabled")
     def enable(uid: int):

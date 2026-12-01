@@ -30,7 +30,18 @@
   .msg { color:var(--muted); font-size:13px } .owner { font-size:11px; color:var(--accent); margin-left:6px }
   .warn { border-color:var(--err); color:var(--err) }
   .note { color:var(--muted); font-size:13px; margin-top:10px }
-  @media (max-width:640px) { .hide-sm { display:none } }
+  h2 { margin:0 0 12px; font-size:16px }
+  .settings { display:flex; gap:14px; align-items:center; flex-wrap:wrap }
+  .settings label { display:flex; gap:8px; align-items:center; color:var(--muted) }
+  input[type=time], select { font:inherit; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:6px 8px; max-width:100% }
+  .days { display:flex; gap:4px; flex-wrap:wrap }
+  .days button { padding:6px 9px; min-width:44px; text-transform:capitalize }
+  .days button[aria-pressed=true] { background:var(--accent); border-color:var(--accent); color:#fff }
+  #set-note.err { color:var(--err) }
+  .table-card { overflow-x:auto }
+  td:first-child { overflow-wrap:anywhere }
+  @media (max-width:640px) { .hide-sm { display:none } main { padding-top:18px }
+    .card { padding:12px } th, td { padding:8px 4px } .stats { gap:14px } }
 </style>
 </head>
 <body>
@@ -54,6 +65,19 @@
   </div>
 
   <div class="card">
+    <h2>Schedule &amp; model</h2>
+    <div class="settings">
+      <label>Time <input type="time" id="set-time"></label>
+      <div class="days" id="set-days" role="group" aria-label="Days"></div>
+      <label>Model <select id="set-model"></select></label>
+      <button class="primary" id="set-save">Save</button>
+    </div>
+    <p class="note" id="set-note"></p>
+    <p class="note">Bigger models write better reasons but take longer per user. A 27B model takes about
+      3 minutes per user on two P40s, so it suits a weekly run. Clear the time to run only from this page.</p>
+  </div>
+
+  <div class="card table-card">
     <table>
       <thead><tr><th>User</th><th>Status</th><th class="hide-sm">Lists</th><th class="hide-sm">Last run</th><th></th><th>On</th></tr></thead>
       <tbody id="users"><tr><td colspan="6" class="msg">Loading users…</td></tr></tbody>
@@ -71,6 +95,7 @@ let running = false;
 
 async function load() {
   const d = await (await fetch("api/status")).json();
+  nextRun = d.next_run;
   running = d.running;
   $("#model").textContent = d.model;
   $("#missing").hidden = !d.missing.length;
@@ -100,7 +125,41 @@ $("#run-all").onclick = () => run(null);
 $("#users").addEventListener("click", e => { const id = e.target.dataset.run; if (id) run(+id); });
 $("#users").addEventListener("change", async e => { const id = e.target.dataset.en; if (!id) return;
   await fetch(`api/users/${id}/enabled`, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({enabled: e.target.checked})}); load(); });
-load(); setInterval(load, 5000);
+let nextRun = null;
+function noteText(words, time) {
+  if (!time) return "No schedule: lists only change when you press Run.";
+  return `Runs ${words} at ${time}` + (nextRun ? ` (next: ${at(nextRun)})` : "") +
+         `. Users see “replaced with fresh picks ${words}” in the playlist.`;
+}
+async function loadSettings() {
+  const s = await (await fetch("api/settings")).json();
+  $("#set-time").value = s.run_at || "";
+  const on = new Set(daysOf(s.run_days, s.days));
+  $("#set-days").innerHTML = s.days.map(d => `<button type="button" data-day="${d}" aria-pressed="${on.has(d)}">${d}</button>`).join("");
+  const models = s.models.includes(s.model) ? s.models : [s.model, ...s.models];
+  $("#set-model").innerHTML = models.map(m => `<option ${m === s.model ? "selected" : ""}>${esc(m)}</option>`).join("");
+  $("#set-note").className = "note"; $("#set-note").textContent = noteText(s.describe, s.run_at);
+}
+function daysOf(text, all) {
+  text = (text || "").toLowerCase().trim();
+  if (!text || text === "daily" || text === "everyday") return all;
+  if (text === "weekdays") return all.slice(0, 5);
+  if (text === "weekends") return all.slice(5);
+  return text.split(/[\s,;]+/).map(d => d.slice(0, 3));
+}
+$("#set-days").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return;
+  b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"); });
+$("#set-save").onclick = async () => {
+  const days = [...document.querySelectorAll("#set-days button[aria-pressed=true]")].map(b => b.dataset.day);
+  const body = {run_at: $("#set-time").value, run_days: days.length === 7 ? "daily" : days.join(","), model: $("#set-model").value};
+  const r = await fetch("api/settings", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  const s = await r.json();
+  if (!r.ok) { $("#set-note").className = "note err"; $("#set-note").textContent = s.error; return; }
+  // The scheduler recomputes the next run as soon as settings change.
+  setTimeout(async () => { await load(); $("#set-note").className = "note";
+    $("#set-note").textContent = "Saved. " + noteText(s.describe, s.run_at); }, 600);
+};
+load().then(loadSettings); setInterval(load, 5000);
 </script>
 </body>
 </html>

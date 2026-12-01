@@ -3,7 +3,7 @@
 Private, AI-picked playlists for everyone on your Plex server, based on what each
 person has actually watched and listened to.
 
-Every night HindSight reads each user's history from **Tautulli**, works out their
+On a schedule (nightly by default, or weekly, or chosen days) HindSight reads each user's history from **Tautulli**, works out their
 taste, shortlists unseen things from **your library**, and asks a **local LLM**
 (Ollama) to choose and explain the picks. Each user then finds two playlists in
 their own Plex / Plexamp apps:
@@ -55,8 +55,11 @@ volumes:
   hindsight-data:
 ```
 
-Open `http://<host>:8484` for the admin page (status, *Run everyone now*,
-per-user Run and on/off).
+Open `http://<host>:8484` for the admin page. It shows status and has *Run everyone
+now*, per-user Run and on/off. Under **Schedule & model** you can pick the run time,
+the days and the Ollama model without redeploying; a saved choice overrides
+`RUN_AT`, `RUN_DAYS` and `OLLAMA_MODEL`. The playlist intro follows the schedule
+("replaced with fresh picks every Sunday"). A 27B model is a good fit for a weekly run.
 
 ### Settings
 
@@ -65,7 +68,8 @@ per-user Run and on/off).
 | `PLEX_URL`, `PLEX_TOKEN` | required | Server URL and the **owner's** token (needed to get each user's access token) |
 | `TAUTULLI_URL`, `TAUTULLI_API_KEY` | required | Tautulli → Settings → Web Interface → API |
 | `OLLAMA_URL` / `OLLAMA_MODEL` | `http://localhost:11434` / `qwen3.5:9b` | Any instruction-following model with JSON output |
-| `RUN_AT` | `03:00` | Nightly run time (container `TZ`); empty = manual only |
+| `RUN_AT` | `03:00` | Run time (container `TZ`); empty = manual only |
+| `RUN_DAYS` | `daily` | `daily`, `weekdays`, `weekends`, one day (`sun`) or a list (`mon,thu`) |
 | `WATCH_SIZE` / `LISTEN_SIZE` | `20` / `15` | Picks per playlist |
 | `TRACKS_PER_ALBUM` | `3` | Tracks added per recommended album |
 | `WATCH_PLAYLIST` / `LISTEN_PLAYLIST` | `HindSight Recommendations: Watch` / `…: Listen` | Playlist names. Renaming replaces the old playlists (HindSight finds its own by their description) |
