@@ -26,12 +26,16 @@ def create_app(cfg: Config) -> Flask:
 
     @app.before_request
     def _auth():
-        if not cfg.admin_password or request.path == "/healthz":
+        if not cfg.admin_password or request.path in ("/healthz", "/favicon.ico", "/static/favicon.svg"):
             return None
         a = request.authorization
         if a and hmac.compare_digest((a.password or "").encode(), cfg.admin_password.encode()):
             return None
         return Response("Sign in", 401, {"WWW-Authenticate": 'Basic realm="HindSight"'})
+
+    @app.get("/favicon.ico")  # browsers ask for this even without the <link>
+    def favicon():
+        return app.send_static_file("favicon.svg")
 
     @app.get("/healthz")
     def healthz():
