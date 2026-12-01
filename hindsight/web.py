@@ -1,0 +1,73 @@
+"""Small admin page: run status per user, run now, and per-user on/off.
+It never shows anyone's picks."""
+
+from __future__ import annotations
+
+import hmac
+import logging
+import threading
+import time
+
+from flask import Flask, Response, jsonify, render_template, request
+
+from . import __version__
+from .config import Config
+from .service import Runner
+
+log = logging.getLogger(__name__)
+
+
+def create_app(cfg: Config) -> Flask:
+    app = Flask(__name__)
+    runner = Runner(cfg)
+    app.config["runner"] = runner
+
+    @app.before_request
+    def _auth():
+        if not cfg.admin_password or request.path == "/healthz":
+            return None
+        a = request.authorization
+        if a and hmac.compare_digest((a.password or "").encode(), cfg.admin_password.encode()):
+            return None
+        return Response("Sign in", 401, {"WWW-Authenticate": 'Basic realm="Hindsight"'})
+
+    @app.get("/healthz")
+    def healthz():
+        return {"ok": True, "version": __version__}
+
+    @app.get("/")
+    def index():
+        return render_template("index.html", version=__version__, cfg=cfg)
+
+    @app.get("/api/status")
+    def status():
+        d = runner.state.data
+        users = []
+        for uid, u in d["users"].items():
+            users.append({"id": int(uid), **u, "enabled": runner.enabled(int(uid), u.get("name", ""))})
+        order = {"ok": 0, "error": 1, "inactive": 2, "skipped": 3}
+        users.sort(key=lambda u: (not u.get("owner"), order.get(u.get("status"), 4), u.get("name", "").lower()))
+        return jsonify(running=runner.busy.locked(), current=runner.current, now=int(time.time()),
+                       last_run=d.get("last_run"), next_run=d.get("next_run"), users=users,
+                       missing=cfg.missing(), model=cfg.ollama_model)
+
+    @app.post("/api/run")
+    def run():
+        uid = request.json.get("user_id") if request.is_json else None
+        started = runner.start(int(uid) if uid is not None else None)
+        return jsonify(started=started), (202 if started else 409)
+
+    @app.post("/api/users/<int:uid>/enabled")
+    def enable(uid: int):
+        runner.set_enabled(uid, bool(request.json.get("enabled")))
+        return jsonify(ok=True)
+
+    if not cfg.missing():
+        def first_load():
+            try:
+                runner.refresh_users()
+            except Exception as e:
+                log.warning("Could not load users yet: %s", e)
+        threading.Thread(target=first_load, daemon=True).start()
+        runner.schedule_forever()
+    return app

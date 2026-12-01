@@ -1,0 +1,178 @@
+"""One recommendation run: history -> profile -> shortlist -> LLM -> private playlists."""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import time
+from dataclasses import dataclass, field
+
+from .config import Config
+from .llm import Ollama, build_prompt
+from .plex import Item, Plex, PlexUser
+from .taste import AUDIO_KINDS, VIDEO_KINDS, Profile, build_profile, shortlist
+from .tautulli import Tautulli
+
+log = logging.getLogger(__name__)
+
+WATCH_LIMITS = {"movie": 45, "show": 30}
+LISTEN_LIMITS = {"album": 50, "book": 20}
+
+
+@dataclass
+class Pick:
+    item: Item
+    reason: str
+    by_ai: bool = True
+
+
+@dataclass
+class UserResult:
+    status: str  # ok | inactive | skipped | error
+    watch: list[Pick] = field(default_factory=list)
+    listen: list[Pick] = field(default_factory=list)
+    message: str = ""
+    seconds: float = 0.0
+
+
+class Engine:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.plex = Plex(cfg.plex_url, cfg.plex_token)
+        self.tautulli = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key)
+        self.llm = Ollama(cfg.ollama_url, cfg.ollama_model, cfg.llm_timeout)
+
+    def users(self) -> list[PlexUser]:
+        users = self.plex.users()
+        try:
+            names = self.tautulli.friendly_names()
+        except Exception as e:  # names are cosmetic
+            log.warning("Tautulli user names unavailable: %s", e)
+            names = {}
+        for u in users:
+            u.name = names.get(u.id) or u.name  # Tautulli friendly names, as admins know them
+        return users
+
+    def run_user(self, user: PlexUser, write: bool = True) -> UserResult:
+        t0 = time.time()
+        plays = self.tautulli.history(user.id, self.cfg.history_length)
+        cutoff = time.time() - self.cfg.active_days * 86400
+        if not plays or max(p.when for p in plays) < cutoff:
+            return UserResult("inactive", message=f"Nothing played in the last {self.cfg.active_days} days",
+                              seconds=time.time() - t0)
+
+        want_video = any(p.kind in ("movie", "episode") for p in plays)
+        want_audio = any(p.kind == "track" for p in plays)
+        items = self.plex.catalog(user.token, want_video, want_audio, want_audio)
+        catalog = {it.key: it for it in items}
+        for p in plays:  # Plex's own album/book play counts are unreliable; history isn't
+            if p.key in catalog:
+                catalog[p.key].seen = True
+        seed = f"{user.id}-{dt.date.today().isoformat()}"
+        res = UserResult("ok")
+
+        if want_video:
+            prof = build_profile(plays, catalog, VIDEO_KINDS)
+            limits = {k: v for k, v in WATCH_LIMITS.items()}
+            res.watch = self._choose(user, "watch", prof, items, limits, self.cfg.watch_size, seed)
+        if want_audio:
+            prof = build_profile(plays, catalog, AUDIO_KINDS)
+            limits = {k: v for k, v in LISTEN_LIMITS.items() if prof.kinds[k] > 0}
+            res.listen = self._choose(user, "listen", prof, items, limits, self.cfg.listen_size, seed)
+
+        if write:
+            self._write(user, res)
+        notes = []
+        if res.watch:
+            notes.append(f"{len(res.watch)} to watch")
+        if res.listen:
+            notes.append(f"{len(res.listen)} to listen to")
+        fallback = sum(not p.by_ai for p in res.watch + res.listen)
+        if fallback:
+            notes.append(f"{fallback} picked without AI")
+        res.message = ", ".join(notes) or "No picks (nothing unseen matched)"
+        res.seconds = time.time() - t0
+        return res
+
+    def _choose(self, user: PlexUser, domain: str, prof: Profile, items: list[Item],
+                limits: dict[str, int], n: int, seed: str) -> list[Pick]:
+        cands = shortlist(prof, items, limits, seed)
+        if not cands:
+            return []
+        ids = {f"c{i + 1}": it for i, it in enumerate(cands)}
+        picks: list[Pick] = []
+        try:
+            prompt = build_prompt(user.name, domain, prof, ids, min(n, len(ids)))
+            for cid, reason in self.llm.choose(prompt, set(ids), n):
+                picks.append(Pick(ids[cid], reason))
+        except Exception as e:
+            log.warning("%s: LLM failed for %s list, using taste scores only: %s", user.name, domain, e)
+        # Top up if the LLM fell short (or is down): take each kind's best-ranked
+        # items, sharing the slots in proportion to how much of each kind they play.
+        have = {p.item.key for p in picks}
+        top_genres = prof.top(prof.genres, 3)
+        queues = {k: [it for it in cands if it.kind == k and it.key not in have] for k in limits}
+        total = sum(prof.kinds[k] for k in limits) or 1
+        credit = {k: 0.0 for k in limits}
+        while len(picks) < n and any(queues.values()):
+            for k in credit:
+                credit[k] += (prof.kinds[k] / total) if queues[k] else 0
+            k = max((k for k in queues if queues[k]), key=lambda k: credit[k])
+            credit[k] -= 1
+            it = queues[k].pop(0)
+            shared = [g for g in it.genres if g in top_genres]
+            why = f"Matches your taste for {', '.join(shared)}." if shared else "A good fit for your taste."
+            picks.append(Pick(it, why, by_ai=False))
+        return picks
+
+    def _write(self, user: PlexUser, res: UserResult) -> None:
+        d = dt.date.today()
+        today = f"{d.day} {d:%B %Y}"
+        if res.watch:
+            keys: list[str] = []
+            for p in res.watch:
+                if p.item.kind == "show":
+                    ep = self.plex.first_episode(p.item.key, user.token)
+                    if ep:
+                        keys.append(ep)
+                else:
+                    keys.append(p.item.key)
+            if keys:
+                self.plex.replace_playlist(user.token, self.cfg.watch_title, "video", keys,
+                                           _summary(today, res.watch))
+        if res.listen:
+            keys = []
+            for p in res.listen:
+                if p.item.kind == "book":
+                    keys += self.plex.book_start(p.item.key, user.token)
+                else:
+                    keys += self.plex.album_tracks(p.item.key, user.token, self.cfg.tracks_per_album)
+            if keys:
+                self.plex.replace_playlist(user.token, self.cfg.listen_title, "audio", keys,
+                                           _summary(today, res.listen, self.cfg.tracks_per_album))
+
+
+ABOUT = (
+    "Hindsight is an AI recommender run on this Plex server. Every night it looks at what you've "
+    "watched and listened to here (what you finished, what you gave up on and what you skipped) "
+    "and picks things from this server's library that you haven't tried yet, each with a reason. "
+    "This playlist is private to you and is replaced with fresh picks every night."
+)
+
+
+def _summary(today: str, picks: list[Pick], tracks_per_album: int = 3) -> str:
+    # Deliberately not the user's name: the admin's Tautulli alias for someone isn't for their eyes.
+    kinds = {p.item.kind for p in picks}
+    how = []
+    if "show" in kinds:
+        how.append("TV series are added as their first episode, so open the show to keep watching.")
+    if "album" in kinds:
+        how.append(f"Albums are a taster of {tracks_per_album} of their best-known songs; "
+                   "open the album to hear the rest.")
+    if "book" in kinds:
+        how.append("Audiobooks are added as their first chapter; open the book to keep listening.")
+    lines = [ABOUT, *how, "", f"Your picks, updated {today}:"]
+    for i, p in enumerate(picks, 1):
+        title = f"{p.item.parent} — {p.item.title}" if p.item.parent else p.item.title
+        lines.append(f"{i}. {title}: {p.reason}")
+    return "\n".join(lines)

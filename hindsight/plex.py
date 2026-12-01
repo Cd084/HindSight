@@ -1,0 +1,240 @@
+"""Plex server access: who the users are, what each one can see, and their playlists.
+
+Everything that touches a user's library or playlists is done with *that user's*
+server access token, so Plex itself applies their library shares and managed-user
+content restrictions, reports their own watched state, and makes the playlists
+theirs (private to them).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+
+import httpx
+
+from . import __version__
+
+log = logging.getLogger(__name__)
+
+PLEX_TV = "https://plex.tv"
+CLIENT_ID = "hindsight-recommender"
+PAGE = 2000
+
+
+def _headers(token: str) -> dict[str, str]:
+    return {
+        "X-Plex-Token": token,
+        "X-Plex-Client-Identifier": CLIENT_ID,
+        "X-Plex-Product": "Hindsight",
+        "X-Plex-Version": __version__,
+        "Accept": "application/json",
+    }
+
+
+@dataclass
+class PlexUser:
+    id: int  # plex.tv account id (same as Tautulli user_id)
+    name: str
+    token: str  # server access token for this user
+    owner: bool = False
+
+
+@dataclass
+class Item:
+    """A recommendable library item, as one user sees it."""
+
+    key: str  # ratingKey
+    kind: str  # movie | show | album | book
+    title: str
+    year: int | None = None
+    genres: list[str] = field(default_factory=list)
+    people: list[str] = field(default_factory=list)  # directors/cast, or artist/author
+    parent: str = ""  # artist / author for albums and books
+    parent_key: str = ""
+    summary: str = ""
+    rating: float = 0.0
+    added_at: int = 0
+    seen: bool = False  # this user has watched/started/played it
+    size: int = 0  # episodes in a show
+
+
+class Plex:
+    def __init__(self, url: str, admin_token: str):
+        self.url = url
+        self.admin_token = admin_token
+        self.http = httpx.Client(timeout=60.0)
+        self._machine_id: str | None = None
+
+    # ---- low level -------------------------------------------------------
+
+    def get(self, path: str, token: str, **params) -> dict:
+        r = self.http.get(f"{self.url}{path}", params=params, headers=_headers(token))
+        r.raise_for_status()
+        return r.json().get("MediaContainer", {})
+
+    def _all(self, path: str, token: str, **params) -> list[dict]:
+        out: list[dict] = []
+        start = 0
+        while True:
+            mc = self.get(path, token, **params,
+                          **{"X-Plex-Container-Start": start, "X-Plex-Container-Size": PAGE})
+            rows = mc.get("Metadata", [])
+            out.extend(rows)
+            start += len(rows)
+            if not rows or start >= int(mc.get("totalSize", start)):
+                return out
+
+    @property
+    def machine_id(self) -> str:
+        if not self._machine_id:
+            self._machine_id = self.get("/identity", self.admin_token)["machineIdentifier"]
+        return self._machine_id
+
+    # ---- users -------------------------------------------------------------
+
+    def users(self) -> list[PlexUser]:
+        """The owner plus every user the server is shared with (friends and
+        Plex Home / managed users), each with their own server access token."""
+        me = self.http.get(f"{PLEX_TV}/api/v2/user", headers=_headers(self.admin_token))
+        me.raise_for_status()
+        mj = me.json()
+        users = [PlexUser(int(mj["id"]), mj.get("username") or mj.get("title") or "owner",
+                          self.admin_token, owner=True)]
+
+        # Managed Home users have no username in shared_servers; take their names
+        # from the Home user list.
+        home_names: dict[int, str] = {}
+        try:
+            h = self.http.get(f"{PLEX_TV}/api/v2/home/users", headers=_headers(self.admin_token))
+            if h.status_code == 200:
+                home_names = {int(u["id"]): u.get("title") or u.get("username") or ""
+                              for u in h.json().get("users", [])}
+        except httpx.HTTPError as e:
+            log.warning("Could not list Plex Home users: %s", e)
+
+        r = self.http.get(f"{PLEX_TV}/api/servers/{self.machine_id}/shared_servers",
+                          headers={**_headers(self.admin_token), "Accept": "application/xml"})
+        r.raise_for_status()
+        for el in ET.fromstring(r.text).iter("SharedServer"):
+            uid, tok = el.get("userID"), el.get("accessToken")
+            if not uid or not tok or int(uid) == users[0].id:
+                continue
+            name = el.get("username") or home_names.get(int(uid)) or f"user {uid}"
+            users.append(PlexUser(int(uid), name, tok))
+        return users
+
+    # ---- library, as one user sees it -----------------------------------
+
+    def sections(self, token: str) -> list[dict]:
+        return self.get("/library/sections", token).get("Directory", [])
+
+    def catalog(self, token: str, want_video: bool, want_music: bool, want_books: bool) -> list[Item]:
+        """Every movie, show, album and audiobook this user can see.
+
+        Audio libraries whose agent is not the Plex music agent (or whose title says
+        "book") are treated as audiobooks."""
+        items: list[Item] = []
+        for s in self.sections(token):
+            kind = s.get("type")
+            key = s["key"]
+            if kind == "movie" and want_video:
+                for m in self._all(f"/library/sections/{key}/all", token, type=1):
+                    items.append(_video_item(m, "movie", seen=int(m.get("viewCount", 0)) > 0
+                                             or int(m.get("viewOffset", 0)) > 0))
+            elif kind == "show" and want_video:
+                for m in self._all(f"/library/sections/{key}/all", token, type=2):
+                    if int(m.get("leafCount", 0)) == 0:
+                        continue
+                    it = _video_item(m, "show", seen=int(m.get("viewedLeafCount", 0)) > 0)
+                    it.size = int(m.get("leafCount", 0))
+                    items.append(it)
+            elif kind == "artist":
+                book = "book" in s.get("title", "").lower() or s.get("agent") != "tv.plex.agents.music"
+                if (book and not want_books) or (not book and not want_music):
+                    continue
+                chapters: dict[str, int] = {}
+                if book:  # chapter counts, to tell a finished book from an abandoned one
+                    for t in self._all(f"/library/sections/{key}/all", token, type=10):
+                        pk = str(t.get("parentRatingKey", ""))
+                        chapters[pk] = chapters.get(pk, 0) + 1
+                for m in self._all(f"/library/sections/{key}/all", token, type=9):
+                    items.append(Item(
+                        key=str(m["ratingKey"]), kind="book" if book else "album",
+                        title=m.get("title", ""), year=m.get("year"),
+                        genres=_tags(m, "Genre") + _tags(m, "Style"),
+                        people=[m.get("parentTitle", "")],
+                        parent=m.get("parentTitle", ""), parent_key=str(m.get("parentRatingKey", "")),
+                        summary=_short(m.get("summary", "")),
+                        rating=float(m.get("rating") or m.get("audienceRating") or 0),
+                        added_at=int(m.get("addedAt", 0)),
+                        seen=int(m.get("viewedLeafCount", 0)) > 0 or int(m.get("viewCount", 0)) > 0,
+                        size=chapters.get(str(m["ratingKey"]), 0),
+                    ))
+        return items
+
+    # ---- turning picks into playable items -------------------------------
+
+    def first_episode(self, show_key: str, token: str) -> str | None:
+        eps = self.get(f"/library/metadata/{show_key}/allLeaves", token).get("Metadata", [])
+        regular = [e for e in eps if int(e.get("parentIndex", 1)) > 0] or eps
+        for e in regular:
+            if int(e.get("viewCount", 0)) == 0:
+                return str(e["ratingKey"])
+        return str(regular[0]["ratingKey"]) if regular else None
+
+    def album_tracks(self, album_key: str, token: str, n: int) -> list[str]:
+        """The album's n best-known tracks (Plex popularity), in album order."""
+        tracks = self.get(f"/library/metadata/{album_key}/children", token).get("Metadata", [])
+        if n <= 0 or len(tracks) <= n:
+            return [str(t["ratingKey"]) for t in tracks]
+        ranked = sorted(tracks, key=lambda t: -int(t.get("ratingCount", 0) or 0))
+        if not any(t.get("ratingCount") for t in tracks):
+            ranked = tracks
+        keep = {t["ratingKey"] for t in ranked[:n]}
+        return [str(t["ratingKey"]) for t in tracks if t["ratingKey"] in keep]
+
+    def book_start(self, book_key: str, token: str) -> list[str]:
+        tracks = self.get(f"/library/metadata/{book_key}/children", token).get("Metadata", [])
+        return [str(tracks[0]["ratingKey"])] if tracks else []
+
+    # ---- playlists (owned by, and private to, the user) -------------------
+
+    def replace_playlist(self, token: str, title: str, ptype: str, keys: list[str], summary: str) -> str:
+        """Creates (or recreates) the user's playlist with exactly these items."""
+        for p in self.get("/playlists", token, playlistType=ptype).get("Metadata", []):
+            if p.get("title") == title and not p.get("smart"):
+                self.http.delete(f"{self.url}/playlists/{p['ratingKey']}",
+                                 headers=_headers(token)).raise_for_status()
+        uri = (f"server://{self.machine_id}/com.plexapp.plugins.library/library/metadata/"
+               + ",".join(keys))
+        r = self.http.post(f"{self.url}/playlists", headers=_headers(token),
+                           params={"type": ptype, "title": title, "smart": 0, "uri": uri})
+        r.raise_for_status()
+        pid = str(r.json()["MediaContainer"]["Metadata"][0]["ratingKey"])
+        self.http.put(f"{self.url}/playlists/{pid}", headers=_headers(token),
+                      params={"summary": summary}).raise_for_status()
+        return pid
+
+
+def _tags(m: dict, name: str, limit: int = 8) -> list[str]:
+    return [t["tag"] for t in m.get(name, [])[:limit] if t.get("tag")]
+
+
+def _short(text: str, n: int = 160) -> str:
+    text = re.sub(r"\s+", " ", text or "").strip()
+    return text if len(text) <= n else text[: n - 1].rsplit(" ", 1)[0] + "…"
+
+
+def _video_item(m: dict, kind: str, seen: bool) -> Item:
+    return Item(
+        key=str(m["ratingKey"]), kind=kind, title=m.get("title", ""), year=m.get("year"),
+        genres=_tags(m, "Genre"),
+        people=_tags(m, "Director", 2) + _tags(m, "Role", 4),
+        summary=_short(m.get("summary", "")),
+        rating=float(m.get("audienceRating") or m.get("rating") or 0),
+        added_at=int(m.get("addedAt", 0)),
+        seen=seen,
+    )

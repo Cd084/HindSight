@@ -1,0 +1,114 @@
+# Hindsight
+
+Private, AI-picked playlists for everyone on your Plex server, based on what each
+person has actually watched and listened to.
+
+Every night Hindsight reads each user's history from **Tautulli**, works out their
+taste, shortlists unseen things from **your library**, and asks a **local LLM**
+(Ollama) to choose and explain the picks. Each user then finds two playlists in
+their own Plex / Plexamp apps:
+
+| Playlist | Contains |
+|---|---|
+| **For You: Watch** | Movies, and TV series (starting at episode 1) |
+| **For You: Listen** | Albums (their best-known tracks) and audiobooks (first chapter) |
+
+The playlist description lists every pick with a one-line reason
+("Because you loved *Arrival*…").
+
+## Privacy
+
+- Playlists are created **as each user**, with their own server access token, so
+  they belong to that user and nobody else can see them, the server owner included.
+- What a user can be recommended is what *they* can see: Plex applies their library
+  shares and any managed-user rating restrictions itself.
+- The admin page shows only run status and counts, never anyone's picks.
+- Nothing leaves your network: history, library and prompts go only to your own
+  Plex, Tautulli and Ollama.
+
+## Who gets lists
+
+The owner, every friend the server is shared with, and Plex Home users, including
+managed users (kids' profiles), which have no password. Users who haven't played
+anything in `ACTIVE_DAYS` are skipped, and any user can be turned off on the admin page
+or with `EXCLUDE_USERS`.
+
+## Run it
+
+```yaml
+services:
+  hindsight:
+    image: ghcr.io/cd084/hindsight:latest
+    restart: unless-stopped
+    environment:
+      PLEX_URL: http://192.168.1.10:32400
+      PLEX_TOKEN: your-plex-owner-token
+      TAUTULLI_URL: http://192.168.1.10:8181
+      TAUTULLI_API_KEY: your-tautulli-api-key
+      OLLAMA_URL: http://192.168.1.20:11434
+      TZ: America/Toronto
+    volumes: [hindsight-data:/data]
+    ports: ["8484:8484"]
+volumes:
+  hindsight-data:
+```
+
+Open `http://<host>:8484` for the admin page (status, *Run everyone now*,
+per-user Run and on/off).
+
+### Settings
+
+| Variable | Default | |
+|---|---|---|
+| `PLEX_URL`, `PLEX_TOKEN` | required | Server URL and the **owner's** token (needed to get each user's access token) |
+| `TAUTULLI_URL`, `TAUTULLI_API_KEY` | required | Tautulli → Settings → Web Interface → API |
+| `OLLAMA_URL` / `OLLAMA_MODEL` | `http://localhost:11434` / `qwen3.5:9b` | Any instruction-following model with JSON output |
+| `RUN_AT` | `03:00` | Nightly run time (container `TZ`); empty = manual only |
+| `WATCH_SIZE` / `LISTEN_SIZE` | `20` / `15` | Picks per playlist |
+| `TRACKS_PER_ALBUM` | `3` | Tracks added per recommended album |
+| `WATCH_PLAYLIST` / `LISTEN_PLAYLIST` | `For You: Watch` / `For You: Listen` | Playlist names (rename = new playlists) |
+| `ACTIVE_DAYS` | `60` | Skip users with no plays in this many days |
+| `HISTORY_LENGTH` | `1000` | Plays read from Tautulli per user |
+| `EXCLUDE_USERS` | | Comma-separated user names to never touch |
+| `ADMIN_PASSWORD` | | Basic-auth password for the admin page (any username) |
+| `*_FILE` | | `PLEX_TOKEN_FILE`, `TAUTULLI_API_KEY_FILE`, `ADMIN_PASSWORD_FILE` read secrets from files |
+
+### Command line
+
+```sh
+python -m hindsight users                     # who it can make lists for
+python -m hindsight run --user alice          # make one user's lists now
+python -m hindsight run --user me --dry-run   # print picks instead (test on yourself)
+```
+
+## How it picks
+
+1. **History** from Tautulli: up to `HISTORY_LENGTH` movies, episodes *and* songs
+   each, so heavy music listening doesn't crowd out video. Weighted by recency
+   (120-day half-life).
+2. **What they liked and what they didn't.** This is why Hindsight uses Tautulli and
+   not Plex's own history: Plex only records things played to the end, while
+   Tautulli records how far every play got.
+   - Movie: finished = liked (rewatches count extra). Stopped early and not resumed
+     for 2 weeks = **gave up**.
+   - TV show: liked in proportion to episodes finished. Only 1–2 episodes and nothing
+     for 30 days = **dropped**.
+   - Album / artist: songs played through = liked. Mostly skipped (<30%) = **skipped**.
+     An artist skipped 5+ times and rarely finished counts against their other albums.
+   - Audiobook: progress through the chapters. Under 25% and idle for 30 days = **abandoned**.
+   
+   Liked things add to their genres, people and artists. Things given up on count
+   *against* them.
+3. **Shortlist**: unseen library items scored on that profile (at most 2 albums per
+   artist), plus a few highly rated wildcards. About 75 video and 70 audio candidates.
+4. **LLM** picks the final list from the shortlist. It's told what they enjoyed, what
+   they gave up on and which artists they skip. It keeps the right movie/show and
+   music/audiobook mix and writes the reasons. If the LLM is down, the top of the
+   shortlist is used instead, so lists still refresh.
+
+Each playlist's description opens with a short explanation of Hindsight for
+the user, followed by the picks and their reasons.
+
+## License
+
+GPL-3.0
