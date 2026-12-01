@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 
 import httpx
 
@@ -54,34 +55,40 @@ def build_prompt(name: str, domain: str, prof: Profile, cands: dict[str, Item], 
     else:
         mix = ("Mix albums and audiobooks roughly in proportion to their listening "
                f"(their history is {_share(prof, 'album', 'book')}). "
-               "Albums can be by artists they already like, but include discoveries too.")
+               "Albums can be by artists they already play, but include discoveries too.")
+    hist = "watch history" if domain == "watch" else "listening history"
+    did = "watched" if domain == "watch" else "listened to"
     return f"""You are recommending what a person should {verb} next from their own media library.
 
-What {name} has enjoyed most:
+Most played in their {hist} (played through; this says what they {did}, not whether they liked it):
 {_bullets(prof.favourites[:20])}
 
-Most recent, newest first, with how it went:
+Most recent, newest first, with how far they got:
 {_bullets(prof.recent[:20])}
 
-Started but gave up on, or kept skipping (they did NOT like these):
+Started but stopped early, or kept skipping (strong sign these were NOT for them):
 {_bullets(prof.gave_up[:15])}
 {skipped}
-Favourite genres: {", ".join(prof.top(prof.genres, 12)) or "unknown"}
+Most played genres: {", ".join(prof.top(prof.genres, 12)) or "unknown"}
 
-Pick exactly {n} items from the CANDIDATES below that this person is most likely to love next.
-Steer away from things that resemble what they gave up on or skipped.
+Pick exactly {n} items from the CANDIDATES below that best follow on from this {hist}.
+Steer away from things that resemble what they stopped early or skipped.
 {mix}
 Prefer variety over near-duplicates; never pick the same series or the same album twice.
 Every candidate is NEW to them: never say or imply they have seen or heard the pick itself, and never
 compare a pick to itself.
-For each pick write one short, warm sentence (under 20 words) addressed to them saying why,
-naming a title they ENJOYED only when it is genuinely similar (same genre, creator, artist, author or
-mood), never one they gave up on; otherwise speak to the taste it fits. Do not invent facts about the items.
+
+For each pick write one short, friendly sentence (under 20 words) addressed to them saying why, based
+on their {hist}: e.g. "Since you {did} <title>, ..." or "Fits the <genre> in your {hist}."
+Name a title from the most-played list only when it is genuinely similar (same genre, creator, artist,
+author or mood), never one they stopped early or skipped.
+We do NOT know what they liked, only what they {did}: never use the words enjoy, enjoyed, love, loved,
+liked, favourite, fan or appreciate. Do not invent facts about the items.
 
 CANDIDATES (id | type | title | genres | people | summary):
 {chr(10).join(_line(cid, it) for cid, it in cands.items())}
 
-Reply with JSON: {{"picks": [{{"id": "c1", "reason": "..."}}, ...]}} in order of how much they'll enjoy them."""
+Reply with JSON: {{"picks": [{{"id": "c1", "reason": "..."}}, ...]}}, best follow-on first."""
 
 
 def _share(prof: Profile, a: str, b: str) -> str:
@@ -96,12 +103,38 @@ def _bullets(lines: list[str]) -> str:
     return "\n".join(f"- {x}" for x in lines) or "- (nothing yet)"
 
 
+# We only know what someone played, not whether they liked it, so reasons must not claim feelings.
+_FEELING = re.compile(r"\b(enjoy\w*|lov(?:e|ed|es|ing|ers?)|liked|likes|"
+                      r"you(?:'ll| will| might| would| may| should| could)? like|"
+                      r"favou?r\w*|fans? of|appreciat\w*|adore\w*|your taste|you(?:'re| are) into)\b", re.I)
+_SWAPS = [
+    (r"\byou(?:'ve| have)?(?: really| clearly| already)? (?:enjoyed|loved|liked|appreciated|adored)\b", "you {did}"),
+    (r"\byour (?:love|enjoyment|appreciation|fondness) (?:of|for)\b", "your {hist} of"),
+    (r"\byour favou?rite\b", "your most-played"),
+    (r"\byour (?:taste|interest) (?:for|in)\b", "your {hist} of"),
+    (r"\b(?:fits|suits|matches) your taste\b", "fits your {hist}"),
+    (r"\byou (?:might|may|could|would) like (this|it)\b", r"try \1"),
+]
+
+
+def neutral(reason: str, domain: str) -> str:
+    """Rewrites 'you loved X' as 'you watched X'; if feelings remain, falls back to
+    a plain history-based reason."""
+    did = "watched" if domain == "watch" else "listened to"
+    hist = "watch history" if domain == "watch" else "listening history"
+    for pat, rep in _SWAPS:
+        reason = re.sub(pat, rep.format(did=did, hist=hist), reason, flags=re.I)
+    if _FEELING.search(reason):
+        return f"Picked based on your {hist}."
+    return reason
+
+
 class Ollama:
     def __init__(self, url: str, model: str, timeout: float):
         self.url, self.model = url, model
         self.http = httpx.Client(timeout=timeout)
 
-    def choose(self, prompt: str, valid: set[str], n: int) -> list[tuple[str, str]]:
+    def choose(self, prompt: str, valid: set[str], n: int, domain: str = "watch") -> list[tuple[str, str]]:
         r = self.http.post(f"{self.url}/api/chat", json={
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
@@ -112,12 +145,16 @@ class Ollama:
         })
         r.raise_for_status()
         content = r.json()["message"]["content"]
-        picks = json.loads(content).get("picks", [])
+        # Tolerate chatter around the JSON (some models add text before or after it).
+        start = content.find("{")
+        if start < 0:
+            raise ValueError("no JSON in reply")
+        picks = json.JSONDecoder().raw_decode(content[start:])[0].get("picks", [])
         out: list[tuple[str, str]] = []
         for p in picks:
             cid = str(p.get("id", "")).strip()
             if cid in valid and cid not in {c for c, _ in out}:
-                out.append((cid, str(p.get("reason", "")).strip()))
+                out.append((cid, neutral(str(p.get("reason", "")).strip(), domain)))
         if len(out) < len(picks):
             log.info("LLM returned %d picks, %d usable", len(picks), len(out))
         return out[:n]

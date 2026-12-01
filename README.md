@@ -1,20 +1,22 @@
-# Hindsight
+# HindSight
 
 Private, AI-picked playlists for everyone on your Plex server, based on what each
 person has actually watched and listened to.
 
-Every night Hindsight reads each user's history from **Tautulli**, works out their
+Every night HindSight reads each user's history from **Tautulli**, works out their
 taste, shortlists unseen things from **your library**, and asks a **local LLM**
 (Ollama) to choose and explain the picks. Each user then finds two playlists in
 their own Plex / Plexamp apps:
 
 | Playlist | Contains |
 |---|---|
-| **For You: Watch** | Movies, and TV series (starting at episode 1) |
-| **For You: Listen** | Albums (their best-known tracks) and audiobooks (first chapter) |
+| **HindSight Recommendations: Watch** | Movies, and TV series (starting at episode 1) |
+| **HindSight Recommendations: Listen** | Albums (their best-known tracks) and audiobooks (first chapter) |
 
 The playlist description lists every pick with a one-line reason
-("Because you loved *Arrival*…").
+("Since you watched *Arrival*…"). Reasons only ever refer to what someone
+watched or listened to. HindSight can't know whether they *liked* it, so it never
+claims they did.
 
 ## Privacy
 
@@ -66,7 +68,7 @@ per-user Run and on/off).
 | `RUN_AT` | `03:00` | Nightly run time (container `TZ`); empty = manual only |
 | `WATCH_SIZE` / `LISTEN_SIZE` | `20` / `15` | Picks per playlist |
 | `TRACKS_PER_ALBUM` | `3` | Tracks added per recommended album |
-| `WATCH_PLAYLIST` / `LISTEN_PLAYLIST` | `For You: Watch` / `For You: Listen` | Playlist names (rename = new playlists) |
+| `WATCH_PLAYLIST` / `LISTEN_PLAYLIST` | `HindSight Recommendations: Watch` / `…: Listen` | Playlist names. Renaming replaces the old playlists (HindSight finds its own by their description) |
 | `ACTIVE_DAYS` | `60` | Skip users with no plays in this many days |
 | `HISTORY_LENGTH` | `1000` | Plays read from Tautulli per user |
 | `EXCLUDE_USERS` | | Comma-separated user names to never touch |
@@ -86,28 +88,49 @@ python -m hindsight run --user me --dry-run   # print picks instead (test on you
 1. **History** from Tautulli: up to `HISTORY_LENGTH` movies, episodes *and* songs
    each, so heavy music listening doesn't crowd out video. Weighted by recency
    (120-day half-life).
-2. **What they liked and what they didn't.** This is why Hindsight uses Tautulli and
+2. **What they played through, and what they didn't.** This is why HindSight uses Tautulli and
    not Plex's own history: Plex only records things played to the end, while
    Tautulli records how far every play got.
-   - Movie: finished = liked (rewatches count extra). Stopped early and not resumed
+   - Movie: watched to the end counts for it (rewatches count extra). Stopped early and not resumed
      for 2 weeks = **gave up**.
-   - TV show: liked in proportion to episodes finished. Only 1–2 episodes and nothing
+   - TV show: counts in proportion to episodes finished. Only 1–2 episodes and nothing
      for 30 days = **dropped**.
-   - Album / artist: songs played through = liked. Mostly skipped (<30%) = **skipped**.
+   - Album / artist: songs played through count for it. Mostly skipped (<30%) = **skipped**.
      An artist skipped 5+ times and rarely finished counts against their other albums.
    - Audiobook: progress through the chapters. Under 25% and idle for 30 days = **abandoned**.
    
-   Liked things add to their genres, people and artists. Things given up on count
-   *against* them.
+   Things played through add weight to their genres, people and artists. Things
+   given up on count *against* them.
 3. **Shortlist**: unseen library items scored on that profile (at most 2 albums per
    artist), plus a few highly rated wildcards. About 75 video and 70 audio candidates.
-4. **LLM** picks the final list from the shortlist. It's told what they enjoyed, what
+4. **LLM** picks the final list from the shortlist. It's told what they played most, what
    they gave up on and which artists they skip. It keeps the right movie/show and
    music/audiobook mix and writes the reasons. If the LLM is down, the top of the
    shortlist is used instead, so lists still refresh.
 
-Each playlist's description opens with a short explanation of Hindsight for
+Each playlist's description opens with a short explanation of HindSight for
 the user, followed by the picks and their reasons.
+
+## Choosing a model
+
+These results come from one real user's history with the same prompts for every model
+(December 2026, 2× Tesla P40). Times are for both lists, so total nightly time is
+roughly this × the number of active users.
+
+| Model | Time / user | Verdict |
+|---|---|---|
+| `qwen3.8:27b` | ~3 min | **Best overall.** Specific, natural reasons ("A chaotic family comedy, like your Modern Family and black-ish"); keeps the movie/show mix; almost never breaks the wording rules |
+| `qwable3.6:27b` | ~5.5 min | The most grounded (it links picks by actor or franchise), but the slowest, and its reasons are repetitive |
+| `gemma4:26b` | ~3 min | Good picks; hedges with "you might like" (HindSight rewrites this) |
+| `gemma3:27b` | ~3.3 min | Good reasons, but ignores the requested mix (18 movies, 2 shows) |
+| `qwen3.5:9b` | ~1 min | **The default; fine on small GPUs.** Some loose links ("Since you watched Castle, Ladder 49…") |
+| `gemma4:e4b` | ~30 s | Fast, but weak music reasons and hedgy wording |
+| `qwen3.5:4b`, `gemma3:12b`, `qwen2.5:14b-instruct` | | Often break the wording rules or cite things the user gave up on |
+| `muse-glimmer` (thinking) | ~1.7 min | Works, but its reasons are formulaic templates |
+
+Whatever the model, reasons are checked before they are written. Claims about
+feelings ("you loved…", "you might like…") are rewritten or replaced, and picks
+that aren't in the shortlist are dropped.
 
 ## License
 

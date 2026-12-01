@@ -103,7 +103,7 @@ class Engine:
         picks: list[Pick] = []
         try:
             prompt = build_prompt(user.name, domain, prof, ids, min(n, len(ids)))
-            for cid, reason in self.llm.choose(prompt, set(ids), n):
+            for cid, reason in self.llm.choose(prompt, set(ids), n, domain):
                 picks.append(Pick(ids[cid], reason))
         except Exception as e:
             log.warning("%s: LLM failed for %s list, using taste scores only: %s", user.name, domain, e)
@@ -121,7 +121,9 @@ class Engine:
             credit[k] -= 1
             it = queues[k].pop(0)
             shared = [g for g in it.genres if g in top_genres]
-            why = f"Matches your taste for {', '.join(shared)}." if shared else "A good fit for your taste."
+            hist = "watch history" if domain == "watch" else "listening history"
+            why = (f"Fits the {' and '.join(shared[:2])} in your {hist}." if shared
+                   else f"Picked based on your {hist}.")
             picks.append(Pick(it, why, by_ai=False))
         return picks
 
@@ -139,7 +141,7 @@ class Engine:
                     keys.append(p.item.key)
             if keys:
                 self.plex.replace_playlist(user.token, self.cfg.watch_title, "video", keys,
-                                           _summary(today, res.watch))
+                                           _summary(today, res.watch, "watch"))
         if res.listen:
             keys = []
             for p in res.listen:
@@ -149,18 +151,27 @@ class Engine:
                     keys += self.plex.album_tracks(p.item.key, user.token, self.cfg.tracks_per_album)
             if keys:
                 self.plex.replace_playlist(user.token, self.cfg.listen_title, "audio", keys,
-                                           _summary(today, res.listen, self.cfg.tracks_per_album))
+                                           _summary(today, res.listen, "listen",
+                                                    self.cfg.tracks_per_album))
 
 
-ABOUT = (
-    "Hindsight is an AI recommender run on this Plex server. Every night it looks at what you've "
-    "watched and listened to here (what you finished, what you gave up on and what you skipped) "
-    "and picks things from this server's library that you haven't tried yet, each with a reason. "
-    "This playlist is private to you and is replaced with fresh picks every night."
-)
+ABOUT = {
+    "watch": (
+        "HindSight is an AI recommender run on this Plex server. Every night it picks titles from this "
+        "server's library that you haven't watched yet, based on your watch history here, including what "
+        "you watched to the end, what you stopped early and what you skipped. This playlist is private to "
+        "you and is replaced with fresh picks every night."
+    ),
+    "listen": (
+        "HindSight is an AI recommender run on this Plex server. Every night it picks music and audiobooks "
+        "from this server's library that you haven't heard yet, based on your listening history here, "
+        "including what you played through and what you skipped. This playlist is private to you and is "
+        "replaced with fresh picks every night."
+    ),
+}
 
 
-def _summary(today: str, picks: list[Pick], tracks_per_album: int = 3) -> str:
+def _summary(today: str, picks: list[Pick], domain: str, tracks_per_album: int = 3) -> str:
     # Deliberately not the user's name: the admin's Tautulli alias for someone isn't for their eyes.
     kinds = {p.item.kind for p in picks}
     how = []
@@ -171,7 +182,7 @@ def _summary(today: str, picks: list[Pick], tracks_per_album: int = 3) -> str:
                    "open the album to hear the rest.")
     if "book" in kinds:
         how.append("Audiobooks are added as their first chapter; open the book to keep listening.")
-    lines = [ABOUT, *how, "", f"Your picks, updated {today}:"]
+    lines = [ABOUT[domain], *how, "", f"Your picks, updated {today}:"]
     for i, p in enumerate(picks, 1):
         title = f"{p.item.parent} — {p.item.title}" if p.item.parent else p.item.title
         lines.append(f"{i}. {title}: {p.reason}")

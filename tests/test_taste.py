@@ -80,13 +80,23 @@ class TasteTests(unittest.TestCase):
 
     def test_summary_explains_hindsight(self):
         text = _summary("1 December 2026", [Pick(self.items["c4"], "Smooth like Cool Cat."),
-                                            Pick(self.items["b1"], "A gripping listen.")])
-        self.assertIn("AI recommender", text)
+                                            Pick(self.items["b1"], "A gripping listen.")], "listen")
+        self.assertIn("HindSight is an AI recommender", text)
         self.assertIn("private to you", text)
         self.assertIn("first chapter", text)
         self.assertIn("3 of their best-known songs", text)
         self.assertNotIn("episode", text)
         self.assertIn("1. Cool Cat — More Cool Cat: Smooth like Cool Cat.", text)
+        self.assertIn("based on your listening history", text)
+        for word in ("enjoy", "loved", "liked", "favourite"):
+            self.assertNotIn(word, text.lower())
+
+    def test_reasons_never_claim_feelings(self):
+        from hindsight.llm import neutral
+        self.assertEqual(neutral("Since you loved Arrival, try this.", "watch"),
+                         "Since you watched Arrival, try this.")
+        self.assertEqual(neutral("You'll enjoy this one.", "listen"), "Picked based on your listening history.")
+        self.assertEqual(neutral("Like Shooter, a tense thriller.", "watch"), "Like Shooter, a tense thriller.")
 
 
 if __name__ == "__main__":

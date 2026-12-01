@@ -13,7 +13,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog="hindsight")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve", help="admin page + nightly schedule")
-    sub.add_parser("users", help="list users Hindsight can make lists for")
+    sub.add_parser("users", help="list users HindSight can make lists for")
     r = sub.add_parser("run", help="make lists now")
     r.add_argument("--user", help="only this user (Plex or Tautulli name)")
     r.add_argument("--dry-run", action="store_true",

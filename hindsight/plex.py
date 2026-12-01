@@ -22,13 +22,16 @@ log = logging.getLogger(__name__)
 PLEX_TV = "https://plex.tv"
 CLIENT_ID = "hindsight-recommender"
 PAGE = 2000
+# How HindSight's playlist descriptions start (current and earlier versions).
+OWN_SUMMARY_PREFIXES = ("HindSight is an AI recommender", "Hindsight is an AI recommender",
+                        "Picked for you by Hindsight")
 
 
 def _headers(token: str) -> dict[str, str]:
     return {
         "X-Plex-Token": token,
         "X-Plex-Client-Identifier": CLIENT_ID,
-        "X-Plex-Product": "Hindsight",
+        "X-Plex-Product": "HindSight",
         "X-Plex-Version": __version__,
         "Accept": "application/json",
     }
@@ -203,9 +206,14 @@ class Plex:
     # ---- playlists (owned by, and private to, the user) -------------------
 
     def replace_playlist(self, token: str, title: str, ptype: str, keys: list[str], summary: str) -> str:
-        """Creates (or recreates) the user's playlist with exactly these items."""
+        """Creates (or recreates) the user's playlist with exactly these items.
+
+        Replaces any earlier HindSight playlist of this type: one with this title, or
+        one whose description shows HindSight wrote it (so a rename doesn't leave the
+        old playlist behind)."""
         for p in self.get("/playlists", token, playlistType=ptype).get("Metadata", []):
-            if p.get("title") == title and not p.get("smart"):
+            ours = p.get("title") == title or (p.get("summary") or "").startswith(OWN_SUMMARY_PREFIXES)
+            if ours and not p.get("smart"):
                 self.http.delete(f"{self.url}/playlists/{p['ratingKey']}",
                                  headers=_headers(token)).raise_for_status()
         uri = (f"server://{self.machine_id}/com.plexapp.plugins.library/library/metadata/"

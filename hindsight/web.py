@@ -29,7 +29,7 @@ def create_app(cfg: Config) -> Flask:
         a = request.authorization
         if a and hmac.compare_digest((a.password or "").encode(), cfg.admin_password.encode()):
             return None
-        return Response("Sign in", 401, {"WWW-Authenticate": 'Basic realm="Hindsight"'})
+        return Response("Sign in", 401, {"WWW-Authenticate": 'Basic realm="HindSight"'})
 
     @app.get("/healthz")
     def healthz():

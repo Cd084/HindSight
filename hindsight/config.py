@@ -29,8 +29,8 @@ class Config:
     ollama_model: str = field(default_factory=lambda: _env("OLLAMA_MODEL", "qwen3.5:9b"))
     llm_timeout: float = field(default_factory=lambda: float(_env("LLM_TIMEOUT", "600")))
 
-    watch_title: str = field(default_factory=lambda: _env("WATCH_PLAYLIST", "For You: Watch"))
-    listen_title: str = field(default_factory=lambda: _env("LISTEN_PLAYLIST", "For You: Listen"))
+    watch_title: str = field(default_factory=lambda: _env("WATCH_PLAYLIST", "HindSight Recommendations: Watch"))
+    listen_title: str = field(default_factory=lambda: _env("LISTEN_PLAYLIST", "HindSight Recommendations: Listen"))
     watch_size: int = field(default_factory=lambda: int(_env("WATCH_SIZE", "20")))
     listen_size: int = field(default_factory=lambda: int(_env("LISTEN_SIZE", "15")))
     tracks_per_album: int = field(default_factory=lambda: int(_env("TRACKS_PER_ALBUM", "3")))
