@@ -50,7 +50,8 @@ def main() -> int:
         res = engine.run_user(u, write=not args.dry_run)
         print(f"== {u.name}: {res.status} · {res.message} · {res.seconds:.0f}s")
         if args.dry_run:
-            for label, picks in (("WATCH", res.watch), ("LISTEN", res.listen)):
+            lists = [("WATCH", res.watch)] + [(a.library.upper(), a.picks) for a in res.audio]
+            for label, picks in lists:
                 for i, p in enumerate(picks, 1):
                     t = f"{p.item.parent} — {p.item.title}" if p.item.parent else p.item.title
                     print(f"  {label} {i:>2}. [{p.item.kind}] {t}{'' if p.by_ai else ' *'}: {p.reason}")

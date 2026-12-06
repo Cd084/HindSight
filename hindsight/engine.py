@@ -28,12 +28,23 @@ class Pick:
 
 
 @dataclass
+class AudioList:
+    """Picks from one audio library (each gets its own playlist)."""
+    library: str
+    picks: list[Pick] = field(default_factory=list)
+
+
+@dataclass
 class UserResult:
     status: str  # ok | inactive | skipped | error
     watch: list[Pick] = field(default_factory=list)
-    listen: list[Pick] = field(default_factory=list)
+    audio: list[AudioList] = field(default_factory=list)
     message: str = ""
     seconds: float = 0.0
+
+    @property
+    def listen(self) -> list[Pick]:
+        return [p for a in self.audio for p in a.picks]
 
 
 class Engine:
@@ -94,18 +105,29 @@ class Engine:
             prof = build_profile(plays, catalog, VIDEO_KINDS)
             limits = {k: v for k, v in WATCH_LIMITS.items()}
             res.watch = self._choose(user, "watch", prof, items, limits, self.cfg.watch_size, seed)
-        if want_audio:
-            prof = build_profile(plays, catalog, AUDIO_KINDS)
-            limits = {k: v for k, v in LISTEN_LIMITS.items() if prof.kinds[k] > 0}
-            res.listen = self._choose(user, "listen", prof, items, limits, self.cfg.listen_size, seed)
+        if want_audio:  # one list per audio library, so music and audiobooks don't mix
+            libraries = {it.section: it.library for it in items if it.kind in AUDIO_KINDS}
+            for section, library in libraries.items():
+                lib_items = [it for it in items if it.section == section]
+                lib_catalog = {it.key: it for it in lib_items}
+                lib_plays = [p for p in plays if p.kind == "track" and (
+                    catalog[p.key].section == section if p.key in catalog else str(p.section_id) == section)]
+                prof = build_profile(lib_plays, lib_catalog, AUDIO_KINDS)
+                if not prof.kinds and not prof.rated_high:
+                    continue  # nothing played or rated from this library
+                kinds = {it.kind for it in lib_items}
+                limits = {k: v for k, v in LISTEN_LIMITS.items() if k in kinds}
+                picks = self._choose(user, "listen", prof, lib_items, limits, self.cfg.listen_size, seed)
+                if picks:
+                    res.audio.append(AudioList(library, picks))
 
         if write:
             self._write(user, res)
         notes = []
         if res.watch:
             notes.append(f"{len(res.watch)} to watch")
-        if res.listen:
-            notes.append(f"{len(res.listen)} to listen to")
+        for a in res.audio:
+            notes.append(f"{len(a.picks)} from {a.library}")
         fallback = sum(not p.by_ai for p in res.watch + res.listen)
         if fallback:
             notes.append(f"{fallback} picked without AI")
@@ -160,17 +182,25 @@ class Engine:
                 self.plex.replace_playlist(user.token, self.cfg.watch_title, "video", keys,
                                            _summary(today, res.watch, "watch",
                                                     refresh=self.cfg.refresh_text))
-        if res.listen:
+        titles = {a.library: listen_title(self.cfg.listen_title, a.library) for a in res.audio}
+        for a in res.audio:
             keys = []
-            for p in res.listen:
+            for p in a.picks:
                 if p.item.kind == "book":
                     keys += self.plex.book_start(p.item.key, user.token)
                 else:
                     keys += self.plex.album_tracks(p.item.key, user.token, self.cfg.tracks_per_album)
             if keys:
-                self.plex.replace_playlist(user.token, self.cfg.listen_title, "audio", keys,
-                                           _summary(today, res.listen, "listen",
-                                                    self.cfg.tracks_per_album, self.cfg.refresh_text))
+                self.plex.replace_playlist(user.token, titles[a.library], "audio", keys,
+                                           _summary(today, a.picks, "listen",
+                                                    self.cfg.tracks_per_album, self.cfg.refresh_text),
+                                           siblings=set(titles.values()))
+
+
+def listen_title(template: str, library: str) -> str:
+    """The Listen playlist's name for one audio library: LISTEN_PLAYLIST with {library}
+    filled in, or the library's name added after it."""
+    return template.replace("{library}", library) if "{library}" in template else f"{template}: {library}"
 
 
 ABOUT = {
@@ -182,8 +212,8 @@ ABOUT = {
         "picks {refresh}."
     ),
     "listen": (
-        "HindSight is an AI recommender run on this Plex server. It picks music and audiobooks "
-        "from this server's library that you haven't heard yet, based on your listening history here "
+        "HindSight is an AI recommender run on this Plex server. It picks {what} "
+        "from this server's {library} that you haven't heard yet, based on your listening history here "
         "(what you played through and what you skipped) and on any ratings you've given in Plex or "
         "Plexamp. This playlist is private to you and is replaced with fresh picks {refresh}."
     ),
@@ -218,7 +248,14 @@ def _summary(today: str, picks: list[Pick], domain: str, tracks_per_album: int =
                    "open the album to hear the rest.")
     if "book" in kinds:
         how.append("Audiobooks are added as their first chapter; open the book to keep listening.")
-    lines = [ABOUT[domain].format(refresh=refresh), *how, TIP[domain], "", f"Your picks, updated {today}:"]
+    what = {"album": "music", "book": "audiobooks"}
+    library = picks[0].item.library if picks else ""
+    about = ABOUT[domain].format(refresh=refresh, library=f"{library} library" if library else "library",
+                                 what=" and ".join(what[k] for k in ("album", "book") if k in kinds))
+    if domain == "listen" and "book" in kinds and "album" not in kinds:
+        about = about.replace("your listening history here (what you played through and what you skipped)",
+                              "your listening history here (what you finished and what you gave up on)")
+    lines = [about, *how, TIP[domain], "", f"Your picks, updated {today}:"]
     for i, p in enumerate(picks, 1):
         title = f"{p.item.parent} — {p.item.title}" if p.item.parent else p.item.title
         lines.append(f"{i}. {title}: {p.reason}")

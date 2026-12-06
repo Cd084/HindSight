@@ -68,6 +68,8 @@ class Item:
     rated_at: int = 0
     parent_rating: float = 0.0  # their rating of the artist/author
     review: str = ""  # their own review text, if they wrote one
+    section: str = ""  # library section key
+    library: str = ""  # library section title, e.g. "Music" or "Audiobooks"
 
 
 class Plex:
@@ -161,56 +163,63 @@ class Plex:
         "book") are treated as audiobooks."""
         items: list[Item] = []
         for s in self.sections(token):
-            kind = s.get("type")
-            key = s["key"]
-            if kind == "movie" and want_video:
-                for m in self._all(f"/library/sections/{key}/all", token, type=1):
-                    items.append(_video_item(m, "movie", seen=int(m.get("viewCount", 0)) > 0
-                                             or int(m.get("viewOffset", 0)) > 0))
-            elif kind == "show" and want_video:
-                shows: dict[str, Item] = {}
-                for m in self._all(f"/library/sections/{key}/all", token, type=2):
-                    if int(m.get("leafCount", 0)) == 0:
-                        continue
-                    it = _video_item(m, "show", seen=int(m.get("viewedLeafCount", 0)) > 0)
-                    it.size = int(m.get("leafCount", 0))
-                    shows[it.key] = it
-                    items.append(it)
-                # Rated episodes count for their show, unless the show itself is rated.
-                _fold_ratings(self._rated(key, token, 4), shows, "grandparentRatingKey")
-            elif kind == "artist":
-                book = "book" in s.get("title", "").lower() or s.get("agent") != "tv.plex.agents.music"
-                if (book and not want_books) or (not book and not want_music):
-                    continue
-                chapters: dict[str, int] = {}
-                if book:  # chapter counts, to tell a finished book from an abandoned one
-                    for t in self._all(f"/library/sections/{key}/all", token, type=10):
-                        pk = str(t.get("parentRatingKey", ""))
-                        chapters[pk] = chapters.get(pk, 0) + 1
-                albums: dict[str, Item] = {}
-                for m in self._all(f"/library/sections/{key}/all", token, type=9):
-                    albums[str(m["ratingKey"])] = Item(
-                        key=str(m["ratingKey"]), kind="book" if book else "album",
-                        title=m.get("title", ""), year=m.get("year"),
-                        genres=_tags(m, "Genre") + _tags(m, "Style"),
-                        people=[m.get("parentTitle", "")],
-                        parent=m.get("parentTitle", ""), parent_key=str(m.get("parentRatingKey", "")),
-                        summary=_short(m.get("summary", "")),
-                        rating=float(m.get("rating") or m.get("audienceRating") or 0),
-                        added_at=int(m.get("addedAt", 0)),
-                        seen=int(m.get("viewedLeafCount", 0)) > 0 or int(m.get("viewCount", 0)) > 0,
-                        size=chapters.get(str(m["ratingKey"]), 0),
-                        guid=m.get("guid", ""),
-                        user_rating=float(m.get("userRating") or 0),
-                        rated_at=int(m.get("lastRatedAt") or 0),
-                    )
-                items.extend(albums.values())
-                # Rated songs count for their album; a rated artist/author colours all their albums.
-                _fold_ratings(self._rated(key, token, 10), albums, "parentRatingKey")
-                artist = {str(a["ratingKey"]): float(a["userRating"]) for a in self._rated(key, token, 8)}
-                for al in albums.values():
-                    al.parent_rating = artist.get(al.parent_key, 0.0)
+            start = len(items)
+            self._section(s, token, want_video, want_music, want_books, items)
+            for it in items[start:]:
+                it.section, it.library = str(s["key"]), s.get("title", "")
         return items
+
+    def _section(self, s: dict, token: str, want_video: bool, want_music: bool, want_books: bool,
+                 items: list[Item]) -> None:
+        kind = s.get("type")
+        key = s["key"]
+        if kind == "movie" and want_video:
+            for m in self._all(f"/library/sections/{key}/all", token, type=1):
+                items.append(_video_item(m, "movie", seen=int(m.get("viewCount", 0)) > 0
+                                         or int(m.get("viewOffset", 0)) > 0))
+        elif kind == "show" and want_video:
+            shows: dict[str, Item] = {}
+            for m in self._all(f"/library/sections/{key}/all", token, type=2):
+                if int(m.get("leafCount", 0)) == 0:
+                    continue
+                it = _video_item(m, "show", seen=int(m.get("viewedLeafCount", 0)) > 0)
+                it.size = int(m.get("leafCount", 0))
+                shows[it.key] = it
+                items.append(it)
+            # Rated episodes count for their show, unless the show itself is rated.
+            _fold_ratings(self._rated(key, token, 4), shows, "grandparentRatingKey")
+        elif kind == "artist":
+            book = "book" in s.get("title", "").lower() or s.get("agent") != "tv.plex.agents.music"
+            if (book and not want_books) or (not book and not want_music):
+                return
+            chapters: dict[str, int] = {}
+            if book:  # chapter counts, to tell a finished book from an abandoned one
+                for t in self._all(f"/library/sections/{key}/all", token, type=10):
+                    pk = str(t.get("parentRatingKey", ""))
+                    chapters[pk] = chapters.get(pk, 0) + 1
+            albums: dict[str, Item] = {}
+            for m in self._all(f"/library/sections/{key}/all", token, type=9):
+                albums[str(m["ratingKey"])] = Item(
+                    key=str(m["ratingKey"]), kind="book" if book else "album",
+                    title=m.get("title", ""), year=m.get("year"),
+                    genres=_tags(m, "Genre") + _tags(m, "Style"),
+                    people=[m.get("parentTitle", "")],
+                    parent=m.get("parentTitle", ""), parent_key=str(m.get("parentRatingKey", "")),
+                    summary=_short(m.get("summary", "")),
+                    rating=float(m.get("rating") or m.get("audienceRating") or 0),
+                    added_at=int(m.get("addedAt", 0)),
+                    seen=int(m.get("viewedLeafCount", 0)) > 0 or int(m.get("viewCount", 0)) > 0,
+                    size=chapters.get(str(m["ratingKey"]), 0),
+                    guid=m.get("guid", ""),
+                    user_rating=float(m.get("userRating") or 0),
+                    rated_at=int(m.get("lastRatedAt") or 0),
+                )
+            items.extend(albums.values())
+            # Rated songs count for their album; a rated artist/author colours all their albums.
+            _fold_ratings(self._rated(key, token, 10), albums, "parentRatingKey")
+            artist = {str(a["ratingKey"]): float(a["userRating"]) for a in self._rated(key, token, 8)}
+            for al in albums.values():
+                al.parent_rating = artist.get(al.parent_key, 0.0)
 
     def _rated(self, section: str, token: str, ptype: int) -> list[dict]:
         """Items of one type this user has rated (Plex's userRating, 1-10)."""
@@ -247,14 +256,17 @@ class Plex:
 
     # ---- playlists (owned by, and private to, the user) -------------------
 
-    def replace_playlist(self, token: str, title: str, ptype: str, keys: list[str], summary: str) -> str:
+    def replace_playlist(self, token: str, title: str, ptype: str, keys: list[str], summary: str,
+                         siblings: frozenset[str] | set[str] = frozenset()) -> str:
         """Creates (or recreates) the user's playlist with exactly these items.
 
         Replaces any earlier HindSight playlist of this type: one with this title, or
         one whose description shows HindSight wrote it (so a rename doesn't leave the
-        old playlist behind)."""
+        old playlist behind), except the `siblings` written alongside it in this run
+        (one playlist per audio library)."""
         for p in self.get("/playlists", token, playlistType=ptype).get("Metadata", []):
-            ours = p.get("title") == title or (p.get("summary") or "").startswith(OWN_SUMMARY_PREFIXES)
+            ours = p.get("title") == title or (
+                (p.get("summary") or "").startswith(OWN_SUMMARY_PREFIXES) and p.get("title") not in siblings)
             if ours and not p.get("smart"):
                 self.http.delete(f"{self.url}/playlists/{p['ratingKey']}",
                                  headers=_headers(token)).raise_for_status()

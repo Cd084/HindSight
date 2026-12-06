@@ -53,9 +53,15 @@ def build_prompt(name: str, domain: str, prof: Profile, cands: dict[str, Item], 
         mix = ("Mix movies and TV series roughly in proportion to how much of each they watch "
                f"(their history is {_share(prof, 'movie', 'show')}).")
     else:
-        mix = ("Mix albums and audiobooks roughly in proportion to their listening "
-               f"(their history is {_share(prof, 'album', 'book')}). "
-               "Albums can be by artists they already play, but include discoveries too.")
+        kinds = {it.kind for it in cands.values()}
+        if kinds == {"book"}:
+            mix = "Every candidate is an audiobook. Books can be by authors they already play, but include discoveries too."
+        elif kinds == {"album"}:
+            mix = "Albums can be by artists they already play, but include discoveries too."
+        else:
+            mix = ("Mix albums and audiobooks roughly in proportion to their listening "
+                   f"(their history is {_share(prof, 'album', 'book')}). "
+                   "Albums can be by artists they already play, but include discoveries too.")
     hist = "watch history" if domain == "watch" else "listening history"
     did = "watched" if domain == "watch" else "listened to"
     opinions = ""

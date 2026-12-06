@@ -30,7 +30,8 @@ class Config:
     llm_timeout: float = field(default_factory=lambda: float(_env("LLM_TIMEOUT", "600")))
 
     watch_title: str = field(default_factory=lambda: _env("WATCH_PLAYLIST", "HindSight Recommendations: Watch"))
-    listen_title: str = field(default_factory=lambda: _env("LISTEN_PLAYLIST", "HindSight Recommendations: Listen"))
+    # One Listen playlist per audio library; {library} becomes its name, e.g. "Music"
+    listen_title: str = field(default_factory=lambda: _env("LISTEN_PLAYLIST", "HindSight Recommendations: {library}"))
     watch_size: int = field(default_factory=lambda: int(_env("WATCH_SIZE", "20")))
     listen_size: int = field(default_factory=lambda: int(_env("LISTEN_SIZE", "15")))
     tracks_per_album: int = field(default_factory=lambda: int(_env("TRACKS_PER_ALBUM", "3")))

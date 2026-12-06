@@ -62,7 +62,8 @@
       </div>
       <button class="primary" id="run-all">Run everyone now</button>
     </div>
-    <p class="note">Each user gets two private playlists, “{{ cfg.watch_title }}” and “{{ cfg.listen_title }}”, made with
+    <p class="note">Each user gets private playlists: “{{ cfg.watch_title }}”, plus one per audio library they listen to
+      (“{{ cfg.listen_title if '{library}' in cfg.listen_title else cfg.listen_title + ': {library}' }}”, e.g. Music and Audiobooks), made with
       model <code id="model"></code>. Nobody else can see them, and this page doesn’t show what was picked.</p>
   </div>
 

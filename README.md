@@ -5,13 +5,13 @@ person has actually watched and listened to, and on what they've rated and revie
 
 On a schedule (nightly by default, or weekly, or chosen days) HindSight reads each user's history from **Tautulli**, works out their
 taste, shortlists unseen things from **your library**, and asks a **local LLM**
-(Ollama) to choose and explain the picks. Each user then finds two playlists in
+(Ollama) to choose and explain the picks. Each user then finds these playlists in
 their own Plex / Plexamp apps:
 
 | Playlist | Contains |
 |---|---|
 | **HindSight Recommendations: Watch** | Movies, and TV series (starting at episode 1) |
-| **HindSight Recommendations: Listen** | Albums (their best-known tracks) and audiobooks (first chapter) |
+| **HindSight Recommendations: *Library*** | One per audio library they listen to, e.g. **…: Music** with albums (their best-known tracks) and **…: Audiobooks** with audiobooks (first chapter). Music and audiobooks never share a playlist, and each is picked from that library's history only |
 
 The playlist description lists every pick with a one-line reason
 ("Since you watched *Arrival*…"). Watching something to the end doesn't mean
@@ -74,7 +74,7 @@ the days and the Ollama model without redeploying; a saved choice overrides
 | `RUN_DAYS` | `daily` | `daily`, `weekdays`, `weekends`, one day (`sun`) or a list (`mon,thu`) |
 | `WATCH_SIZE` / `LISTEN_SIZE` | `20` / `15` | Picks per playlist |
 | `TRACKS_PER_ALBUM` | `3` | Tracks added per recommended album |
-| `WATCH_PLAYLIST` / `LISTEN_PLAYLIST` | `HindSight Recommendations: Watch` / `…: Listen` | Playlist names. Renaming replaces the old playlists (HindSight finds its own by their description) |
+| `WATCH_PLAYLIST` / `LISTEN_PLAYLIST` | `HindSight Recommendations: Watch` / `HindSight Recommendations: {library}` | Playlist names; `{library}` is the audio library's name. Renaming replaces the old playlists (HindSight finds its own by their description) |
 | `ACTIVE_DAYS` | `60` | Skip users with no plays in this many days |
 | `HISTORY_LENGTH` | `1000` | Plays read from Tautulli per user |
 | `EXCLUDE_USERS` | | Comma-separated user names to never touch |
@@ -123,10 +123,11 @@ python -m hindsight run --user me --dry-run   # print picks instead (test on you
    The LLM sees what they rated highly, what they rated low, and their reviews in
    their own words.
 4. **Shortlist**: unseen library items scored on that profile (at most 2 albums per
-   artist), plus a few highly rated wildcards. About 75 video and 70 audio candidates.
+   artist), plus a few highly rated wildcards. About 75 video candidates, and up to 50
+   per music library or 20 per audiobook library.
 5. **LLM** picks the final list from the shortlist. It's told what they played most, what
-   they gave up on and which artists they skip. It keeps the right movie/show and
-   music/audiobook mix and writes the reasons. If the LLM is down, the top of the
+   they gave up on and which artists they skip. It keeps the right movie/show mix
+   and writes the reasons. Each audio library is a separate LLM call. If the LLM is down, the top of the
    shortlist is used instead, so lists still refresh.
 
 Each playlist's description opens with a short explanation of HindSight for
