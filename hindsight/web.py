@@ -11,7 +11,7 @@ import time
 import httpx
 from flask import Flask, Response, jsonify, render_template, request
 
-from . import __version__
+from . import BUILD, __version__
 from .config import Config
 from .schedule import DAYS, describe
 from .service import Runner
@@ -39,11 +39,11 @@ def create_app(cfg: Config) -> Flask:
 
     @app.get("/healthz")
     def healthz():
-        return {"ok": True, "version": __version__}
+        return {"ok": True, "version": __version__, "build": BUILD}
 
     @app.get("/")
     def index():
-        return render_template("index.html", version=__version__, cfg=cfg)
+        return render_template("index.html", version=__version__ + (f" ({BUILD})" if BUILD else ""), cfg=cfg)
 
     @app.get("/api/status")
     def status():

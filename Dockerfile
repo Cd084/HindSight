@@ -4,6 +4,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY hindsight ./hindsight
+ARG BUILD=""
+ENV HINDSIGHT_BUILD=$BUILD
 RUN useradd -u 1000 -m hindsight && mkdir -p /data && chown hindsight /data
 USER hindsight
 VOLUME /data
