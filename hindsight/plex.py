@@ -156,13 +156,17 @@ class Plex:
     def sections(self, token: str) -> list[dict]:
         return self.get("/library/sections", token).get("Directory", [])
 
-    def catalog(self, token: str, want_video: bool, want_music: bool, want_books: bool) -> list[Item]:
-        """Every movie, show, album and audiobook this user can see.
+    def catalog(self, token: str, want_video: bool, want_music: bool, want_books: bool,
+                skip: set[str] | frozenset[str] = frozenset()) -> list[Item]:
+        """Every movie, show, album and audiobook this user can see, except in the
+        libraries named in `skip` (lower case).
 
         Audio libraries whose agent is not the Plex music agent (or whose title says
         "book") are treated as audiobooks."""
         items: list[Item] = []
         for s in self.sections(token):
+            if s.get("title", "").strip().lower() in skip:
+                continue
             start = len(items)
             self._section(s, token, want_video, want_music, want_books, items)
             for it in items[start:]:

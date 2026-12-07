@@ -4,7 +4,7 @@ import time
 import unittest
 
 from hindsight.config import Config
-from hindsight.engine import Engine, listen_title
+from hindsight.engine import Engine, _bare, listen_title
 from hindsight.plex import Item, PlexUser
 from hindsight.tautulli import Play
 
@@ -24,8 +24,8 @@ class FakePlex:
         self.items = items
         self.written = []
 
-    def catalog(self, token, *_):
-        return [Item(**vars(i)) for i in self.items]
+    def catalog(self, token, video, music, books, skip=frozenset()):
+        return [Item(**vars(i)) for i in self.items if i.library.lower() not in skip]
 
     def album_tracks(self, key, token, n):
         return [f"{key}-t{i}" for i in range(n)]
@@ -79,6 +79,26 @@ class LibrarySplitTests(unittest.TestCase):
         self.assertIn("audiobooks from this server's Audiobooks library", books)
         self.assertNotIn("music", books.split("Tip:")[0].lower())
         self.assertIn("from Music", res.message)
+
+    def test_old_library_history_moves_to_new_library(self):
+        items = [
+            item("old1", "book", "3", "Audio Books", "Thriller", "Lee Child", "au0"),
+            item("n1", "book", "9", "Audiobooks", "Thriller", "Lee Child", "au1"),
+            item("n2", "book", "9", "Audiobooks", "Thriller", "Lee Child", "au1"),
+        ]
+        items[1].title = items[0].title = "Killing Floor"
+        plays = [Play("track", "Lee Child — Killing Floor", "old1", "c1", "au0", NOW - 100, 100, 3)]
+        e = self.engine(items, plays)
+        e.cfg.exclude_libraries = {"audio books"}
+        res = e.run_user(PlexUser(1, "u", "tok"))
+        self.assertEqual([a.library for a in res.audio], ["Audiobooks"])
+        self.assertEqual([p.item.key for p in res.audio[0].picks], ["n2"])  # n1 already finished
+
+    def test_bare_titles(self):
+        self.assertEqual(_bare("Dirk Pitt 02 - The Mediterranean Caper"), "mediterranean caper")
+        self.assertEqual(_bare("Harry Bosch, 18: The Crossing (Unabridged)"), "crossing")
+        self.assertEqual(_bare("Vixen 03"), "vixen 03")
+        self.assertEqual(_bare("Catch-22"), "catch 22")
 
     def test_title_template(self):
         self.assertEqual(listen_title("HindSight: {library}", "Music"), "HindSight: Music")

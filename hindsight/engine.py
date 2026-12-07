@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -11,8 +12,8 @@ from . import community
 from .config import Config
 from .llm import Ollama, build_prompt, cites_itself
 from .plex import Item, Plex, PlexUser
-from .taste import AUDIO_KINDS, VIDEO_KINDS, Profile, build_profile, shortlist
-from .tautulli import Tautulli
+from .taste import AUDIO_KINDS, VIDEO_KINDS, Profile, build_profile, norm_title, shortlist
+from .tautulli import Play, Tautulli
 
 log = logging.getLogger(__name__)
 
@@ -82,8 +83,9 @@ class Engine:
 
         want_video = any(p.kind in ("movie", "episode") for p in plays)
         want_audio = any(p.kind == "track" for p in plays)
-        items = self.plex.catalog(user.token, want_video, want_audio, want_audio)
+        items = self.plex.catalog(user.token, want_video, want_audio, want_audio, self.cfg.exclude_libraries)
         catalog = {it.key: it for it in items}
+        _rehome(plays, items, catalog)
         for p in plays:  # Plex's own album/book play counts are unreliable; history isn't
             if p.key in catalog:
                 catalog[p.key].seen = True
@@ -195,6 +197,44 @@ class Engine:
                                            _summary(today, a.picks, "listen",
                                                     self.cfg.tracks_per_album, self.cfg.refresh_text),
                                            siblings=set(titles.values()))
+
+
+def _rehome(plays: list[Play], items: list[Item], catalog: dict[str, Item]) -> None:
+    """Songs and chapters played from a library that is excluded or gone count for the
+    same album or book in a library HindSight does use, matched by artist/author and
+    title. So history from an old audiobook library carries over to its replacement,
+    and what they finished there isn't recommended again."""
+    by_parent: dict[str, list[tuple[str, Item]]] = {}
+    by_title: dict[str, list[Item]] = {}
+    for it in items:
+        if it.kind in AUDIO_KINDS:
+            by_parent.setdefault(norm_title(it.parent), []).append((_bare(it.title), it))
+            by_title.setdefault(_bare(it.title), []).append(it)
+    for p in plays:
+        if p.kind != "track" or p.key in catalog:
+            continue
+        parent, _, title = p.title.partition(" — ")
+        want = _bare(title)
+        if not want:
+            continue
+        cands = by_parent.get(norm_title(parent), [])
+        it = next((it for t, it in cands if t == want), None)
+        if not it:  # "Dune: House Atreides" vs "House Atreides"
+            loose = [it for t, it in cands if t.endswith(" " + want) or want.endswith(" " + t)]
+            it = loose[0] if len(loose) == 1 else None
+        if not it and len(by_title.get(want, [])) == 1:  # author credited differently
+            it = by_title[want][0]
+        if it:
+            p.key, p.section_id = it.key, int(it.section or 0)
+
+
+def _bare(title: str) -> str:
+    """A book/album title without series numbering or edition notes:
+    'Dirk Pitt 02 - The Mediterranean Caper' and 'Harry Bosch, 4: The Last Coyote
+    (Unabridged)' become 'mediterranean caper' and 'last coyote'."""
+    t = re.sub(r"\([^)]*\)|\[[^]]*\]", " ", title)
+    t = re.sub(r"^.{0,40}?\b\d{1,3}\s*[-:]\s+", "", t)
+    return norm_title(t)
 
 
 def listen_title(template: str, library: str) -> str:

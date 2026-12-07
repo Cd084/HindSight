@@ -77,6 +77,7 @@ the days and the Ollama model without redeploying; a saved choice overrides
 | `WATCH_PLAYLIST` / `LISTEN_PLAYLIST` | `HindSight Recommendations: Watch` / `HindSight Recommendations: {library}` | Playlist names; `{library}` is the audio library's name. Renaming replaces the old playlists (HindSight finds its own by their description) |
 | `ACTIVE_DAYS` | `60` | Skip users with no plays in this many days |
 | `HISTORY_LENGTH` | `1000` | Plays read from Tautulli per user |
+| `EXCLUDE_LIBRARIES` | | Comma-separated library names to ignore (e.g. an old copy of a library). Plays from them still count for the same album/book in the libraries HindSight uses |
 | `EXCLUDE_USERS` | | Comma-separated user names to never touch |
 | `ADMIN_PASSWORD` | | Basic-auth password for the admin page (any username) |
 | `*_FILE` | | `PLEX_TOKEN_FILE`, `TAUTULLI_API_KEY_FILE`, `ADMIN_PASSWORD_FILE` read secrets from files |

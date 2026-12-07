@@ -44,6 +44,9 @@ class Config:
     exclude_users: set[str] = field(
         default_factory=lambda: {u.strip().lower() for u in _env("EXCLUDE_USERS").split(",") if u.strip()}
     )
+    exclude_libraries: set[str] = field(  # library names never read or recommended from
+        default_factory=lambda: {x.strip().lower() for x in _env("EXCLUDE_LIBRARIES").split(",") if x.strip()}
+    )
     data_dir: str = field(default_factory=lambda: _env("DATA_DIR", "/data"))
     admin_password: str = field(default_factory=lambda: _secret("ADMIN_PASSWORD"))
     port: int = field(default_factory=lambda: int(_env("PORT", "8484")))
